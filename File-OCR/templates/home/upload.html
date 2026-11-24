@@ -1,0 +1,21 @@
+<!-- templates/upload.html -->
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Upload Multiple Files</title>
+</head>
+
+<body>
+    <h2>Upload Images or PDFs</h2>
+
+    <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <button type="submit">Upload Files</button>
+    </form>
+</body>
+
+</html>

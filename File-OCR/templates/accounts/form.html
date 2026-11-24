@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{page_title}} Form</title>
+</head>
+
+<body>
+    <h1>{{ page_title }} Form</h1>
+    <form action="" method="post" novalidate>
+        {% csrf_token %}
+        <!-- Non-Field Errors -->
+        {% if form.non_field_errors %}
+        <div class="error-message">{{ form.non_field_errors }}</div>
+        {% endif %}
+
+        <!-- Form Fields -->
+        {% for field in form %}
+        <div class="form-field">
+            <!-- Label -->
+            <strong>{{ field.label_tag | title }}</strong><br />
+            <!-- Input Field -->
+            {{ field }}<br />
+
+            <!-- Error -->
+            {% if field.errors %}
+            <small class="error-message">{{ field.errors | striptags }}</small>
+            {% endif %}
+        </div>
+        {% endfor %}
+
+        {% if page_title == "User Registration" %}
+        <input type="submit" value="Register" name="Register">
+        <p>Already have an Account? <a href="{% url 'accounts:login' %}" class="btn btn-sucess w-100">LogIn</a></p>
+        {% elif page_title == "User LogIn" %}
+        <input type="submit" value="Login" name="Login">
+        <p>Don't have an Account? <a href="{% url 'accounts:register' %}">Register</a></p>
+        {% endif %}
+    </form>
+</body>
+
+</html>

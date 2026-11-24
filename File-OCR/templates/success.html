@@ -1,0 +1,17 @@
+<!-- templates/success.html -->
+<!doctype html>
+<html>
+  <head>
+    <title>Upload Successful</title>
+  </head>
+  <body>
+    <h2>Files Uploaded Successfully!</h2>
+    <p>Your images and PDFs have been saved.</p>
+
+    <a href="{% url 'home:file_upload' %}">Upload More Files</a>
+    <form method="post" action="{% url 'accounts:logout' %}">
+      {% csrf_token %}
+      <button type="submit">Logout</button>
+    </form>
+  </body>
+</html>

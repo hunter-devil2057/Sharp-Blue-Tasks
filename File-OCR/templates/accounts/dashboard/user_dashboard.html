@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+<h1>User Dashboard</h1>
+<p>Welcome, {{ request.user.first_name }} {{ request.user.last_name }}!</p>
+<p>You have the User application role.</p>
+
+<form method="post" action="{% url 'accounts:logout' %}">
+  {% csrf_token %}
+  <button type="submit">Logout</button>
+</form>

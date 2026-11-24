@@ -1,0 +1,13 @@
+<h1>Admin Dashboard</h1>
+<p>Welcome, {{ request.user.first_name }} {{ request.user.last_name }}!</p>
+<p>You have the Admin application role.</p>
+
+<form method="post" action="{% url 'accounts:logout' %}">
+  {% csrf_token %}
+  <button type="submit">Logout</button>
+</form>
+
+<form method="post" action="{% url 'home:file_upload' %}">
+  {% csrf_token %}
+  <button type="submit">Want to Upload File?</button>
+</form>
