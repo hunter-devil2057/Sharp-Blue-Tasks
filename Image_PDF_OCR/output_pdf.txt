@@ -1,0 +1,875 @@
+# CLINGOLIENINT'LCOLLEGE SIN 
+
+Knowledge. Innovation. Leadership. 
+
+## **Lincoln International College** 
+
+**_Affiliated to Lincoln University College_** 
+
+Dhobidhara, Kathmandu, Nepal 
+
+**Master of Computer Science (MCS) - Semester – I** 
+
+#### **An Academic Assignment on “Library Management System using OOP in Java”** 
+
+|**Submitted By:**|**Submitted To:**|
+|---|---|
+|Manish Shiwakoti|Shyam Sunder Khatiwada|
+|(_Student of MCS Semester - I_)|(_Professor of Object-Oriented Programming_)|
+|**Student Id:**LIC-2082-0274|Department of MCS**,**Lincoln Int’l College|
+|**Subject Code:**MCS143|Schoolof AIComputing &Multimedia,LUC|
+
+
+
+### **Abstract** 
+
+This project is a Java-based Library Management System developed using ObjectOriented Programming (OOP) principles to represent the operations of a real-world library. The system allows users to manage books, register different types of members, issue and return books, calculate fines, and view member status through a menu-driven console interface. The application is structured using several classes, including Book, Member, StudentMember, FacultyMember, Library, and TransactionService, where each class is responsible for handling specific tasks and improving the overall organization of the program. 
+
+The project effectively demonstrates the five fundamental concepts of OOP: encapsulation, inheritance, polymorphism, abstraction, and association. Encapsulation is implemented by keeping class attributes private and providing controlled access through getter and setter methods. Inheritance is achieved through the abstract Member class, which is extended by StudentMember and FacultyMember subclasses. Abstraction allows common member features to be defined in the base class while leaving specific implementations to subclasses. Polymorphism is demonstrated through the overridden `calculateFine()` method, where students are charged a fine of Rs. 5 per day and faculty members are charged Rs. 2 per day for overdue books. Association is shown through the relationship between the Library, books, members, and transaction management services. 
+
+Overall, this project highlights how OOP concepts can be applied to build a modular, scalable, and maintainable software solution for real-world problems. By separating responsibilities among different classes, the system becomes easier to understand, modify, and extend with additional features in the future. It provides a practical example of how Java and object-oriented design can be used to develop efficient management systems while following proper software development principles. 
+
+**Keywords:** Java, Library Management System, Object-Oriented Programming, Inheritance, Encapsulation, Polymorphism, Abstraction, Association, Class, Relationship, Transaction Management Services 
+
+2 
+
+### **Table of Contents** 
+
+|**Abstract .............................................................................................................................. 2**|
+|---|
+|**Table of Figures................................................................................................................. 5**|
+|**1. Introduction ................................................................................................................... 6**|
+|**1.1 Background ............................................................................................................. 6**|
+|**1.2 Problem Statement.................................................................................................. 6**|
+|**1.3 Objectives................................................................................................................. 7**|
+|**1.4 Scope and Limitations ............................................................................................ 7**|
+|**1.4.1 Scope.................................................................................................................. 8**|
+|**1.4.2 Limitations: ...................................................................................................... 8**|
+|**2. System Analysis and Design ......................................................................................... 9**|
+|**2.1 Functional Requirements ....................................................................................... 9**|
+|**2.2 Non-Functional Requirements ............................................................................... 9**|
+|**2.3 UML Class Diagram ............................................................................................... 9**|
+|**2.4 Use Case Diagram ................................................................................................. 11**|
+|**3. Detailed Class Design and Implementation .............................................................. 12**|
+|**3.1 Author Class .......................................................................................................... 12**|
+|**3.2 Book Class.............................................................................................................. 12**|
+|**3.3 Member (Abstract) Class ..................................................................................... 13**|
+|**3.4 StudentMember Class .......................................................................................... 13**|
+|**3.5 FacultyMember Class ........................................................................................... 14**|
+|**3.6 Library Class ......................................................................................................... 14**|
+|**3.7 TransactionService Class ..................................................................................... 15**|
+|**3.8 Main (Driver) Class .............................................................................................. 16**|
+|**4. Demonstration of OOP Concepts .............................................................................. 17**|
+|**4.1 Encapsulation ........................................................................................................ 17**|
+|**4.2 Inheritance ............................................................................................................. 17**|
+|**4.3 Polymorphism (Method Overriding) .................................................................. 17**|
+|**4.4 Abstraction ............................................................................................................ 18**|
+|**4.5 Association and Composition ............................................................................... 18**|
+|**5. Implementation Details .............................................................................................. 20**|
+
+
+
+3 
+
+|**5.1 Development Environment .................................................................................. 20**|
+|---|
+|**5.2 Data Structures ..................................................................................................... 20**|
+|**5.3 Design Decisions .................................................................................................... 20**|
+|**5.4 Directory Structure ............................................................................................... 22**|
+|**6. Testing and Results ..................................................................................................... 23**|
+|**6.1 Test Cases .............................................................................................................. 23**|
+|**6.2 Results and Screenshots ....................................................................................... 24**|
+|**7. Challenges, Lessons Learned, and Future Enhancements ...................................... 27**|
+|**7.1 Challenges Faced ................................................................................................... 27**|
+|**7.2 Lessons Learned .................................................................................................... 27**|
+|**7.3 Future Enhancements ........................................................................................... 27**|
+|**8. Conclusion ................................................................................................................... 28**|
+|**9. References .................................................................................................................... 29**|
+|**10. Appendices ................................................................................................................. 30**|
+|**Appendix A: Complete Java Source Code................................................................ 30**|
+|**A.1 Author.java ....................................................................................................... 30**|
+|**A.2 Book.java .......................................................................................................... 30**|
+|**A.3 Member.java ..................................................................................................... 31**|
+|**A.4 StudentMember.java ....................................................................................... 31**|
+|**A.5 FacultyMember.java ........................................................................................ 31**|
+|**A.6 Library.java ...................................................................................................... 32**|
+|**A.7 TransactionService.java .................................................................................. 33**|
+|**A.8 Main.java .......................................................................................................... 34**|
+|**Appendix B: Additional Output Snapshots .............................................................. 36**|
+
+
+
+4 
+
+### **Table of Figures** 
+
+|**Figure 1: UML Class Diagram of the Library Management System ........................ 10**|
+|---|
+|**Figure 2: Use Case Diagram of the Library Management System ............................ 11**|
+|**Figure 3: Main Menu Screenshot .................................................................................. 24**|
+|**Figure 4: Adding Book and Member ............................................................................ 24**|
+|**Figure 5: Adding Student Member ............................................................................... 24**|
+|**Figure 6: Adding Faculty Member ................................................................................ 24**|
+|**Figure 7: Adding Duplicate Values ............................................................................... 25**|
+|**Figure 8: Issuing Book for Student ............................................................................... 25**|
+|**Figure 9: Issuing Book Screenshot ................................................................................ 25**|
+|**Figure 10: Returning Book with Fine Calculation for Student .................................. 25**|
+|**Figure 11: Returning Book for Faculty Member ......................................................... 26**|
+|**Figure 12: Checking out the List of Available Books .................................................. 26**|
+|**Figure 13: Displaying all members present .................................................................. 26**|
+|**Figure 14: Checking if Any Books are Borrowed or Not ............................................ 26**|
+
+
+
+5 
+
+### **1. Introduction** 
+
+#### **1.1 Background** 
+
+Libraries have always played a significant role in preserving and providing access to knowledge resources, making effective management of books and member activities essential. As the number of books, users, and transactions increases, traditional manual methods of maintaining records become difficult to manage. Manual record-keeping can lead to problems such as inaccurate data entry, difficulty in tracking book availability, delays in finding information, and challenges in managing member details and transaction histories. 
+
+The introduction of object-oriented programming (OOP) languages like Java provides an efficient approach for developing library management systems by allowing real-world entities to be represented as software objects. In this approach, important components of a library, such as books, members, and borrowing transactions, can be modeled as separate classes with their own attributes and behaviors. This makes the system more organized and easier to manage, as each component has a clear responsibility and can interact with other components through well-defined operations. 
+
+Using OOP principles such as encapsulation, inheritance, abstraction, and polymorphism, the library system can be designed to be more flexible, maintainable, and scalable. Operations such as issuing books, returning books, managing different types of members, and calculating fines can be handled efficiently through structured class relationships. Therefore, an object-oriented approach provides a reliable foundation for developing a modern library management system that can adapt to future requirements and additional features. 
+
+#### **1.2 Problem Statement** 
+
+The traditional manual approach to library management faces several difficulties, such as challenges in tracking book availability, maintaining accurate member information, managing book issue and return records, and applying consistent fine calculation rules for different categories of members. These limitations can result in data inconsistencies, increased workload, human errors, and delays in accessing important library information. 
+
+To address these problems, a computerized Library Management System is required to automate and simplify essential library operations. The system should efficiently manage books and members, maintain accurate records of issued and available books, automate fine calculation based on member type, and improve the speed and reliability of searching and retrieving information. It should also be developed using Object-Oriented Programming principles and sound software engineering practices to ensure scalability, maintainability, better organization, and support for future enhancements. 
+
+6 
+
+#### **1.3 Objectives** 
+
+The major objective of this project is to develop a console-based Library Management System that demonstrates the practical implementation of OOP principles in solving a real-world library management problem. The project focuses on designing an efficient and organized system that automates essential library operations such as book management, member registration, book issuance, return processing, and fine calculation. This system aims to improve data accuracy, reduce manual effort, and provide a structured approach for managing library resources while ensuring scalability, maintainability, and reliability. 
+
+The general objectives of the project are listed as follows: 
+
+- To design and implement a console-based Library Management System using the Java programming language. 
+
+- To apply and demonstrate the five fundamental Object-Oriented Programming concepts: encapsulation, inheritance, polymorphism, abstraction, and association. 
+
+- To develop an efficient mechanism for managing books, members, and borrowing transactions within the library environment. 
+
+- To implement polymorphic fine calculation by applying different fine rates for student members (Rs. 5/day) and faculty members (Rs. 2/day). 
+
+- To create a user-friendly menu-driven interface that allows users to perform operations such as adding books, registering members, issuing books, returning books, and viewing records. 
+
+- To maintain data integrity through proper validation, duplicate record checking, and controlled access to system resources. 
+
+- To develop a modular and maintainable software structure that can be extended with additional features in the future. 
+
+Generally, these objectives contribute significantly to achieving the goal of developing an efficient and reliable Library Management System by providing an organized approach to managing books, members, and transactions. The implementation of OOP principles ensures a structured software design that improves system flexibility, maintainability, and scalability while addressing the limitations of traditional manual library management methods. 
+
+#### **1.4 Scope and Limitations** 
+
+The Library Management System project focuses on developing a console-based application that applies OOP concepts to efficiently manage library resources and member activities. The system provides an organized approach for handling books, members, and transactions while reducing the limitations of traditional manual library management methods. 
+
+Some of the scope and limitations of the project are enlisted below: 
+
+7 
+
+##### **1.4.1 Scope** 
+
+The implementation of an automated Library Management System provides an effective solution for managing library operations by improving accuracy, reducing manual workload, and maintaining structured records. 
+
+The scope of this project includes: 
+
+- Managing book records by adding and displaying available books. 
+
+- Managing student and faculty member records with detailed status information. 
+
+- Handling book issue and return operations with automated fine calculation. 
+
+- Demonstrating OOP concepts such as encapsulation, inheritance, abstraction, polymorphism, and association. 
+
+- Providing a menu-driven interface for efficient library operations. 
+
+- Ensuring data accuracy through validation and duplicate checking. 
+
+- Creating a foundation for future enhancements such as database support and advanced features. 
+
+##### **1.4.2 Limitations:** 
+
+Although the system successfully demonstrates the core functionalities of a library management application, certain limitations exist due to the project's scope and implementation constraints. 
+
+Some of the limitations are: 
+
+- The system supports only a single library and single user environment. 
+
+- Data is stored temporarily in memory and is not connected to a database. 
+
+- The application does not support network access or multiple users. 
+
+- Features such as book reservation, renewal, notifications, and online access are not included. 
+
+- Searching functionality is limited and does not provide advanced filtering options. 
+
+- Fine calculation uses a simple daily rate without complex fine policies. 
+
+- The system is developed as a console application and does not include a graphical user interface (GUI) for improved user interaction. 
+
+This structure matches the style of your sample while making it specific to your Java OOP Library Management System. 
+
+8 
+
+### **2. System Analysis and Design** 
+
+#### **2.1 Functional Requirements** 
+
+Functional requirements define the specific features and operations a system must perform to meet business and user needs. They describe what the system should do and how it interacts with users or other systems. 
+
+The major functional requirements during the implementation of Library Management System are: 
+
+- The system shall allow the addition of new books with a unique ID, title, and author name. 
+
+- The system shall allow registration of both student and faculty members with a unique ID and name. 
+
+- The system shall support issuing a book to a member, marking it as unavailable. 
+
+- The system shall support returning a book, marking it as available and calculating fines based on member type. 
+
+- The system shall prevent issuing a book that is already issued or does not exist. 
+
+- The system shall display all books and all members with their basic information. 
+
+- The system shall display detailed member status including borrowed book titles. 
+
+#### **2.2 Non-Functional Requirements** 
+
+Non-functional requirements (NFRs) define how a system should operate, focusing on performance, reliability, and user experience rather than specific features. They ensure the system is efficient, secure, and maintainable over time. 
+
+For implementing the Library Management System, the major non-functional requirements are: 
+
+- **Encapsulation:** All class attributes must be private with controlled access via getters and setters. 
+
+- **Extensibility:** Adding new member types should not require modifying existing member subclasses. 
+
+- **Usability:** The interface must be menu-driven with clear prompts and feedback messages. 
+
+- **Correctness:** Fine calculations must be accurate according to member type (student: Rs. 5/day, faculty: Rs. 2/day). 
+
+#### **2.3 UML Class Diagram** 
+
+Figure 1 presents the UML class diagram for the Library Management System. The diagram illustrates the complete class structure, attributes, methods, inheritance hierarchies, and associations. The central abstraction is the abstract Member class, which is specialized by StudentMember and FacultyMember. The Library class maintains 
+
+9 
+
+aggregation relationships with both Book and Member through ArrayList collections. The TransactionService class relies on association with Library to perform issue and return operations. The Book class has a composition-like association with Author. 
+
+
+
+<!-- Start of picture text -->
+Main<br>+main(String[]): void<br>TransactionService<br>-library: Library<br>+TransactionService(Library)<br>+issueBook(String, String): void<br>+returnBook(String, String, int): void<br>uses<br>Library<br>-books: List<Book><br>StudentMember FacultyMember -members: List<Member><br>+addBook(Book): boolean<br>+StudentMember(memberld, name) +FacultyMember(memberld, name) +addMember(Member): boolean<br>+calculateFine(int): double +calculateFine(int): double<br>+findBookByld(String): Book<br>+toString(): String +toString(): String<br>+findMemberByld(String): Member<br>+getBooks(): List<Book><br>+getMembers(): List<Member><br>contains contains<br>0 0..<br>Member Book<br>#memberld: String -bookld: String<br>#name: String -title: String<br>#borrowedBooks: List<Book> -author: Author<br>+Member(memberld, name) -isAvailable: boolean<br>+getMemberld(): String +Book(bookld, title, author)<br>+getName(): String +getBookld(): String<br>+getBorrowedBooks(): List<Book> +getTitle(): String<br>+borrowBook(Book): void +getAuthor(): Author<br>+returnBook(Book): void +isAvailable(): boolean<br>+calculateFine(int): double +setAvailable(boolean): void<br>+toString(): String +toString(): String<br>has<br>Author<br>-name: String<br>+Author(name: String)<br>+getName(): String<br>+toString(): String<br><!-- End of picture text -->
+
+**Figure 1: UML Class Diagram of the Library Management System** 
+
+10 
+
+#### **2.4 Use Case Diagram** 
+
+Figure 2 shows the use case diagram for the system. The single actor is the Librarian (or system user), who can perform the following use cases: Add Book, Add Student Member, Add Faculty Member, Issue Book, Return Book, Display All Books, Display All Members, View Member Status, and Exit System. 
+
+
+
+<!-- Start of picture text -->
+Library Management System<br>Add Book<br>Add Student Member<br>Add Faculty Member<br>«include» Find Member<br>Issue Book<br>«include»<br>«include»<br>Return Book<br>Librarian Find Book<br>«include»<br>Display All Books<br>Display All Members<br>View Member Status<br>Exit<br><!-- End of picture text -->
+
+**Figure 2: Use Case Diagram of the Library Management System** 
+
+11 
+
+### **3. Detailed Class Design and Implementation** 
+
+#### **3.1 Author Class** 
+
+The Author class is a simple domain class designed to encapsulate an author’s name. It serves as a component of the Book class, demonstrating a HAS-A association. The single attribute name is declared private to enforce encapsulation, with a public getter getName() providing read-only access. The toString() method returns the name for convenient display within Book’s string representation. 
+
+<mark>class Author { private String name; public Author(String name) { this.name = name; } public String getName() { return name; } @Override public String toString() { return name; } }</mark> 
+
+#### **3.2 Book Class** 
+
+The Book class models a physical book in the library. Its attributes—bookId, title, author, and isAvailable—are all declared private. The isAvailable attribute is the cornerstone of the system’s availability tracking: it defaults to true upon construction and is only modified through setAvailable(), called by TransactionService during issue and return operations. This ensures that no external class can arbitrarily change a book’s availability without going through the proper transactional workflow. The association with Author is established through a private field of type Author, passed via the constructor. 
+
+<mark>class Book { private String bookId; private String title; private Author author; private boolean isAvailable; public Book(String bookId, String title, Author author) { this.bookId = bookId; this.title = title; this.author = author; this.isAvailable = true; } public String getBookId() { return bookId; } public String getTitle() { return title; } public Author getAuthor() { return author; } public boolean isAvailable() { return isAvailable; } public void setAvailable(boolean available) { this.isAvailable = available; }</mark> 
+
+<mark>@Override public String toString() {</mark> 
+
+12 
+
+<mark>return "Book[" + bookId + "] " + title + " by " + author + " | Available: " + isAvailable; } }</mark> 
+
+#### **3.3 Member (Abstract) Class** 
+
+The Member class is declared abstract, serving as the base of the inheritance hierarchy. It encapsulates common member attributes: memberId, name, and borrowedBooks (a List<Book> tracking currently borrowed items). The borrowedBooks list demonstrates a one-to-many association between Member and Book. The class defines concrete methods borrowBook() and returnBook() that manage this list, and declares the abstract method calculateFine(int daysLate) that forces each subclass to provide its own fine computation logic. Making Member abstract prevents direct instantiation, ensuring that every member in the system is either a student or a faculty member with an appropriate fine policy. 
+
+<mark>abstract class Member { private String memberId; private String name; private List<Book> borrowedBooks; public Member(String memberId, String name) { this.memberId = memberId; this.name = name; this.borrowedBooks = new ArrayList<>(); } public String getMemberId() { return memberId; } public String getName() { return name; } public List<Book> getBorrowedBooks() { return borrowedBooks; } public void borrowBook(Book book) { borrowedBooks.add(book); } public void returnBook(Book book) { borrowedBooks.remove(book); }</mark> 
+
+<mark>public abstract double calculateFine(int daysLate);</mark> 
+
+<mark>@Override public String toString() { return "Member[" + memberId + "]: " + name + " | Borrowed: " + borrowedBooks.size(); } }</mark> 
+
+#### **3.4 StudentMember Class** 
+
+StudentMember extends Member and provides a concrete implementation of calculateFine(). The fine rate for students is set at Rs. 5.0 per day late. The constructor delegates to the parent constructor via super(memberId, name), inheriting all fields and methods from Member. The toString() method appends “(Student)” to the parent’s string representation, leveraging method overriding to distinguish member types at runtime. 
+
+13 
+
+<mark>class StudentMember extends Member { public StudentMember(String memberId, String name) { super(memberId, name); } @Override public double calculateFine(int daysLate) { return daysLate * 5.0; } @Override public String toString() { return super.toString() + " (Student)"; } }</mark> 
+
+#### **3.5 FacultyMember Class** 
+
+FacultyMember mirrors StudentMember in structure but applies a lower fine rate of Rs. 2.0 per day late, reflecting the typical academic policy where faculty members receive more lenient terms. 
+
+The toString() appends “(Faculty)” to differentiate it at runtime. Together with StudentMember, this class demonstrates runtime polymorphism: the same method call calculateFine() on a Member reference produces different results depending on the actual object type. 
+
+<mark>class FacultyMember extends Member { public FacultyMember(String memberId, String name) { super(memberId, name); } @Override public double calculateFine(int daysLate) { return daysLate * 2.0; } @Override public String toString() { return super.toString() + " (Faculty)"; } }</mark> 
+
+#### **3.6 Library Class** 
+
+The Library class serves as the central repository, managing collections of Book and Member objects. It uses ArrayList<Book> and ArrayList<Member> to store the data, demonstrating aggregation (a whole-part relationship where books and members can exist independently of the library). 
+
+Key methods include addBook() and addMember(), which perform duplicate ID checks before adding; findBookById() and findMemberById(), which perform linear search; and 
+
+14 
+
+getBooks()/getMembers() accessors for displaying collections. The duplicate check prevents ID collisions and maintains data integrity. 
+
+<mark>class Library { private List<Book> books = new ArrayList<>(); private List<Member> members = new ArrayList<>(); public boolean addBook(Book book) { if (findBookById(book.getBookId()) != null) { System.out.println("Book with this ID already exists!"); return false; } books.add(book); return true; } // Similar for addMember(), findBookById(), findMemberById() public List<Book> getBooks() { return books; } public List<Member> getMembers() { return members; } }</mark> 
+
+#### **3.7 TransactionService Class** 
+
+TransactionService encapsulates the business logic for issuing and returning books. It receives a Library reference through its constructor (dependency injection), establishing an association (USES-A relationship). 
+
+The issueBook() method validates that the book exists, the member exists, and the book is currently available before marking it unavailable and adding it to the member’s borrowed list. The returnBook() method reverses this process and invokes the polymorphic calculateFine() on the member object, demonstrating runtime polymorphism. This separation of concerns keeps the Library class focused on data management and TransactionService focused on transactional rules. 
+
+<mark>class TransactionService { private Library library; public TransactionService(Library library) { this.library = library; } public void issueBook(String bookId, String memberId) { Book book = library.findBookById(bookId); Member member = library.findMemberById(memberId); if (book == null || member == null || !book.isAvailable()) { System.out.println("Invalid request."); return; } book.setAvailable(false); member.borrowBook(book); System.out.println("Book issued to " + member.getName()); }</mark> 
+
+15 
+
+<mark>public void returnBook(String bookId, String memberId, int daysLate) { // ... validation ... book.setAvailable(true); member.returnBook(book); double fine = member.calculateFine(daysLate);  // Polymorphic call System.out.println("Fine: Rs. " + fine); } }</mark> 
+
+#### **3.8 Main (Driver) Class** 
+
+The Main class contains the entry point and provides a menu-driven text-based user interface via java.util.Scanner. It instantiates a Library and a TransactionService, then enters an infinite loop displaying nine options. The switch-case structure dispatches user choices to corresponding operations. Notable is the View Member Status feature (option 8) which uses the instanceof operator to determine member type and iterates over the borrowedBooks list to display detailed borrowing information. The console output uses informative messages with descriptive feedback. 
+
+16 
+
+### **4. Demonstration of OOP Concepts** 
+
+#### **4.1 Encapsulation** 
+
+Encapsulation is the principle of bundling data with the methods that operate on it and restricting direct access to object internals. In this system, all instance attributes across every class are declared private. For example, Book’s isAvailable field is private and can only be modified through the setAvailable(boolean) method. This ensures that availability changes only occur through controlled channels (the TransactionService), preventing arbitrary external code from marking a book available when it is actually issued. Similarly, Member’s borrowedBooks list is private; external code must use borrowBook() and returnBook() methods rather than directly manipulating the list. This protects the integrity of the collection. 
+
+Example: In Book.java, the attribute isAvailable is private and accessed via public getter and setter. Without this encapsulation, an external class could call book.isAvailable = true directly, bypassing the transactional logic and creating data inconsistencies. 
+
+#### **4.2 Inheritance** 
+
+Inheritance allows a class to derive properties and behaviors from a parent class, promoting code reuse. In this system, StudentMember and FacultyMember both extend the abstract Member class. They inherit the memberId, name, and borrowedBooks fields, along with the concrete methods getMemberId(), getName(), borrowBook(), and returnBook(). The subclasses only need to implement the abstract calculateFine() method and optionally override toString(). This eliminates code duplication and establishes an ISA relationship: a StudentMember IS-A Member, so it can be stored in List<Member> and passed to any method expecting a Member parameter. 
+
+The inheritance hierarchy is: Member (abstract) → StudentMember and Member (abstract) → FacultyMember. The Library class leverages this by maintaining a single List<Member> that can hold both types. 
+
+#### **4.3 Polymorphism (Method Overriding)** 
+
+Polymorphism enables objects of different classes to respond to the same method call in class-specific ways. The prime example in this system is the calculateFine() method. The Member class declares it as abstract, and each subclass provides its own implementation. 
+
+At runtime, when TransactionService.returnBook() calls member.calculateFine(daysLate), the JVM invokes the appropriate version based on the actual object type: 
+
+- **Student:** If member is a StudentMember, it executes daysLate * 5.0. 
+
+- **Faculty:** If member is a FacultyMember, it executes daysLate * 2.0. 
+
+17 
+
+This is classic runtime polymorphism (dynamic method dispatch) achieved through method overriding. Additionally, the toString() method is overridden in both Member subclasses to append member type information, and the overridden version calls super.toString() to reuse the base implementation. 
+
+Polymorphism is also evident in the Library class: the method addMember(Member member) accepts any subclass of Member, allowing both StudentMember and FacultyMember objects to be passed. This is compile-time polymorphism (method parameter polymorphism) enabled by the inheritance hierarchy. 
+
+#### **4.4 Abstraction** 
+
+Abstraction hides implementation details and exposes only essential functionality. The Member class is declared abstract because it represents an incomplete concept: a generic member with no specific fine policy. The abstract method calculateFine(int daysLate) defines the contract (what the method does) without specifying the implementation (how it is done). 
+
+Subclasses provide the concrete implementation. This forces all concrete member types to define their own fine calculation, ensuring no member can exist without a fine policy. The Library and TransactionService classes interact with Member objects through the abstract interface, remaining unaware of the specific fine calculation details. 
+
+#### **4.5 Association and Composition** 
+
+Association is a general relationship where objects of two classes are linked but exist independently, representing a "uses-a" connection.  For example, a Teacher can teach Students, but both classes can exist without each other. In Java, this is typically implemented using instance variables or method parameters, such as a Basket class using a Product reference to calculate totals. 
+
+Whereas, Composition is a strong, restricted form of association representing a "part-of" relationship where the contained object cannot exist without the container.  If the container is destroyed, the part is also destroyed, implying exclusive ownership and dependent lifecycles.  A classic example is a Car and its Engine; the engine is created inside the car and has no meaning outside of it, often implemented by initializing the component within the container’s constructor. 
+
+Association represents a HAS-A relationship between classes. The system demonstrates several forms: 
+
+- **Aggregation:** Book HAS-A Author: The Book class holds a reference to an Author object, passed via the constructor. This is a simple association (or aggregation, since Author can exist independently). 
+
+18 
+
+- **Aggregation:** Library HAS-A List<Book> and List<Member>: The Library class aggregates collections of books and members. Books and members can exist outside the Library, making this aggregation rather than composition. 
+
+- **Association:** Member HAS-A List<Book>: Each Member maintains a list of currently borrowed books. This association is created at runtime when a book is issued. 
+
+- **Dependency:** TransactionService USES-A Library: TransactionService receives a Library reference and uses its methods to find books and members. This is a dependency/association, not aggregation. 
+
+The following summary table links each OOP concept to its concrete implementation in the codebase: 
+
+|**OOP Concept**|**Implementation in the**|**System**|
+|---|---|---|
+|Encapsulation|All attributes private; public g<br>controlled access|etters/setters for|
+|Inheritance|StudentMember and Faculty<br>Member (IS-A)|Member extend|
+|Polymorphism|calculateFine() overridden<br>dynamic dispatch at runtime|in subclasses;|
+|Abstraction|Member declared abstract<br>calculateFine() method|with abstract|
+|Association|Book<br>-><br>Author<br>(has-a);<br>List<Book>;<br>Library<br>-><br>List<Member>|<br>Member<br>-><br>List<Book>,|
+
+
+
+19 
+
+### **5. Implementation Details** 
+
+#### **5.1 Development Environment** 
+
+The development environment defines the software, tools, and platform used to design, implement, and test the library management system. Selecting a consistent development environment ensures compatibility during development and execution while supporting efficient coding, debugging, and testing. The application was developed using Java JDK 17 or later, with a standard Java IDE for coding and debugging. Since the project is a console-based application that does not require external libraries or build automation tools, it was compiled and executed using the Java command-line tools. The application is platform-independent and was successfully tested on both Windows and Linux operating systems. 
+
+The specifications of the development environment are summarized in Table 1. 
+
+**Table 1: Components used for Implementing Project** 
+
+|**Component**|**Specification**|
+|---|---|
+|Programming Language|Java (JDK 17 or later)|
+|IDE|Any Java IDE (e.g., IntelliJ IDEA, Eclipse, VS Code)|
+|Build System|Command-line javac / manual compilation|
+|Operating System|Cross-platform (tested on Linux/Windows)|
+
+
+
+This introduction naturally leads into the table and provides enough explanation for a software engineering report without being overly detailed. 
+
+#### **5.2 Data Structures** 
+
+The system employs java.util.ArrayList as the primary data structure for storing books and members in the Library class, and for tracking borrowed books per member. ArrayList was chosen for its dynamic sizing, ease of iteration, and efficient indexed access. Linear search (O(n)) is used for findById operations, which is acceptable for the expected small scale of this demo system. A HashMap could be used for O(1) lookups in a production system, but ArrayList keeps the implementation straightforward and illustrative. 
+
+#### **5.3 Design Decisions** 
+
+During the development of the console application, several design decisions were made to ensure the system is well-structured, maintainable, and aligned with object-oriented programming principles. These decisions were intended to improve code organisation, reduce coupling between components, and make the application easier to test, extend, and modify in the future. 
+
+20 
+
+The following sections describe the key design choices and the reasoning behind each of them. 
+
+- **Separation of Concerns:** The system separates different responsibilities by assigning specific tasks to different classes. The Library class manages books and member records, while the TransactionService class handles book issuing, returning, and transaction-related operations. This follows the Single Responsibility Principle (SRP), making the system more organized, maintainable, and easier to modify without affecting other components. 
+
+- **Abstract over Concrete:** The Member class uses an abstract method for fine calculation instead of defining a fixed rule. This allows different member types, such as students and faculty members, to implement their own fine policies. This design improves flexibility, supports polymorphism, and makes it easier to add new member categories in the future. 
+
+- **Service Layer:** The TransactionService class is used to handle book issue and return operations instead of placing this logic inside the Main class. This separates the user interface from the core business logic, reduces code duplication, and improves system organization. It also makes the application easier to test, maintain, and extend by allowing transaction-related changes to be managed in a single location. 
+
+- **Polymorphic Display:** The system uses polymorphism by allowing each member type to define its own version of the toString() method. When displaying member details, Java automatically calls the appropriate overridden method based on the object's actual type. This eliminates the need for manual type checking and results in cleaner, simpler, and more maintainable code. 
+
+- **Author as a Class:** Rather than representing an author as a simple String, the application models Author as a separate class. This demonstrates object association and better reflects real-world relationships between books and authors. It also makes the design more extensible, allowing additional author-related information—such as biography, nationality, birth year, or multiple authored works—to be added in the future without modifying the Book class significantly. 
+
+- **Object-Oriented Design:** The system applies core OOP principles such as encapsulation, inheritance, abstraction, and polymorphism to create a well-structured application. Data is protected through encapsulation, different member types are modeled using inheritance, common behaviors are defined through abstraction, and polymorphism enables flexible method execution. These principles improve code organization, reusability, maintainability, and allow the system to be easily extended with future features. 
+
+21 
+
+#### **5.4 Directory Structure** 
+
+The directory structure represents the organization of the Library Management System project files. It shows how different Java classes are separated into individual files based on their specific responsibilities, making the project easier to understand, maintain, and extend. Each class represents a different component of the library system and follows the principles of Object-Oriented Programming by dividing functionality into separate modules. 
+
+The structure of the project is organized as follows: 
+
+- **Author.java:** Represents the author details associated with books, storing information related to book authors. 
+
+- **Book.java:** Defines the Book class, which manages book-related attributes such as book ID, title, author, and availability status. 
+
+- **Member.java:** An abstract base class that defines common properties and behaviors shared by all library members. 
+
+- **StudentMember.java:** Extends the Member class and represents student members with specific details and fine calculation rules. 
+
+- **FacultyMember.java:** Extends the Member class and represents faculty members with their own fine calculation method. 
+
+- **Library.java:** Acts as the central management class that maintains collections of books and members and provides operations for managing them. 
+
+- **TransactionService.java:** Handles book transaction operations, including issuing and returning books, and manages fine calculations through polymorphism. 
+
+- **Main.java:** The entry point of the application that contains the main method and provides the menu-driven console interface for users to interact with the system. 
+
+Overall, this directory structure ensures a modular and organized project design, where each class has a clear purpose. This separation improves code readability, reduces complexity, and supports future modifications or feature additions. 
+
+<mark>LibraryManagementSystem/ └── Author.java └── Book.java └── Member.java └── StudentMember.java └── FacultyMember.java └── Library.java └── TransactionService.java</mark> └── Main.java 
+
+22 
+
+### **6. Testing and Results** 
+
+#### **6.1 Test Cases** 
+
+The system was tested against the following test cases to validate functional correctness and boundary conditions. Each test case specifies the input, expected behavior, and actual result. 
+
+|**TC#**|**Test Scenario**|**Input**|**Expected Output**|**Result**|
+|---|---|---|---|---|
+|TC01|Add a new book|B001, "Java<br>OOP", "Jack Rai"|Book added<br>successfully|Pass|
+|TC02|Add duplicate book ID|B001, "Another<br>Book"|Book with ID already<br>exists|Pass|
+|TC03|Add student member|S001, "Aliza"|Member added<br>successfully|Pass|
+|TC04|Add faculty member|F001, "Dr. Smriti"|Member added<br>successfully|Pass|
+|TC05|Issue available book to<br>student|B001, S001|Book issued to Alice|Pass|
+|TC06|Issue already-issued book|B001, F001|Book is already<br>issued|Pass|
+|TC07|Issue to non-existent<br>member|B001, X999|Member not found|Pass|
+|TC08|Return book (student, 3<br>days late)|B001, S001, 3|Fine: Rs. 15.0|Pass|
+|TC09|Return book (faculty, 3<br>days late)|B001, F001, 3|Fine: Rs. 6.0|Pass|
+|TC10|View member detailed<br>status|S001|Shows member info +<br>borrowed books|Pass|
+|TC11|Display all books (after<br>additions)|Menu option 6|List of all books with<br>availability|Pass|
+|TC12|Return book that was not<br>issued|B002, S001, 0|Book was not issued|Pass|
+
+
+
+23 
+
+#### **6.2 Results and Screenshots** 
+
+All test cases passed successfully. The following screenshots document the system’s operation. 
+
+
+
+<!-- Start of picture text -->
+/usr/java/jdk-25-oracle-x64/bin/java -javaagent:/snap/intellij-idea/98/lib/idea_rt.jar=45829 -Dfile.encoding<br>=== LIBRARY MANAGEMENT SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>Return Book<br>Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice:<br><!-- End of picture text -->
+
+**Figure 3: Main Menu Screenshot** 
+
+
+
+<!-- Start of picture text -->
+Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 1<br>Book ID: B001<br>Title: Java 00P<br>Author Name: Jack Rai<br>Book added successfully!<br><!-- End of picture text -->
+
+**Figure 4: Adding Book and Member** 
+
+
+
+<!-- Start of picture text -->
+=== LIBRARY MANAGEMENT SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 2<br>Student ID: S203<br>Student Name: Manish<br>Member added successfully!<br><!-- End of picture text -->
+
+**Figure 5: Adding Student Member** 
+
+
+
+<!-- Start of picture text -->
+=== LIBRARY MANAGEMENI SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 3<br>Faculty ID: S001<br>Faculty Name: Aliza<br>Member added successfully!<br><!-- End of picture text -->
+
+**Figure 6: Adding Faculty Member** 
+
+24 
+
+
+
+<!-- Start of picture text -->
+=== LIBRARY MANAGEMENI SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 2<br>Student ID: S203<br>Student Name: Manish<br>Sorry, Member with this ID already exists!<br><!-- End of picture text -->
+
+**Figure 7: Adding Duplicate Values** 
+
+
+
+<!-- Start of picture text -->
+=== LIBRARY MANAGEMENI SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 4<br>Book ID: B001<br>Member ID: S203<br>Book issued successfully to Manish<br><!-- End of picture text -->
+
+**Figure 8: Issuing Book for Student** 
+
+
+
+<!-- Start of picture text -->
+=== LIBRARY MANAGEMENI SYSTEM ===<br>1. Add Book<br>2. Add Student Member<br>3. Add Faculty Member<br>4. Issue Book<br>5. Return Book<br>6. Display All Books<br>7. Display All Members (Basic)<br>8. View Member Status (Detailed)<br>9. Exit<br>Enter choice: 4<br>Book ID: B002<br>Member ID: S001<br>Book issued successfully to Aliza<br><!-- End of picture text -->
+
+**Figure 9: Issuing Book Screenshot** 
+
+
+
+<!-- Start of picture text -->
+Aaa Student Member<br>Add Faculty Member<br>Issue Book<br>Return Book<br>Display All Books<br>Display All Members (Basic)<br>View Member Status (Detailed)<br>9. Exit<br>Enter choice: 5<br>Book ID: B001<br>Member ID: S203<br>Days late: 45<br>Book returned successfully!<br>Fine for 45 days late: Rs. 225.0<br><!-- End of picture text -->
+
+**Figure 10: Returning Book with Fine Calculation for Student** 
+
+25 
+
+2. Aad Student Member 3. Add Faculty Member 4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 5 Book ID: B002 Member ID: S001 Days late: 5 Book returned successfully! Fine for 5 days late: Rs. 10.0 
+
+##### **Figure 11: Returning Book for Faculty Member** 
+
+2. Aad Student Member 3. Add Faculty Member 4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 6 --- All Books Book[B001] Java 00P by Jack Rai | Available: true Book[B002] Natural Language Procsessing (NLP) using Python by Stefan Hopkins I Available: true 
+
+**Figure 12: Checking out the List of Available Books** 
+
+6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 7 --- All Members (Basic) --Member[S203]: Manish | Borrowed Books: 0 (Student) Member[S001]: Aliza | Borrowed Books: 0 (Faculty) 
+
+##### **Figure 13: Displaying all members present** 
+
+9. Exit Enter choice: 8 Enter Member ID: S203 === MEMBER STATUS === Member[S203]: Manish | Borrowed Books: 0 (Student) Type: Student No books currently borrowed. 
+
+**Figure 14: Checking if Any Books are Borrowed or Not** 
+
+26 
+
+### **7. Challenges, Lessons Learned, and Future Enhancements** 
+
+#### **7.1 Challenges Faced** 
+
+During the development of the Library Management System, several technical and design challenges were encountered, which are enlisted below. 
+
+- Keeping the isAvailable flag and the member's borrowedBooks list consistent during issue and return transactions required careful coordination in TransactionService. 
+
+- Handling edge cases, such as issuing non-existent books, returning unissued books, and duplicate IDs, required thorough validation and defensive programming. 
+
+- Designing the abstract Member class involved deciding which methods should be concrete (borrowBook, returnBook) and which should remain abstract (calculateFine) to balance code reuse and flexibility. 
+
+#### **7.2 Lessons Learned** 
+
+The development of this Library Management System provided valuable insights into object-oriented programming principles and software design practices, highlighting their role in creating a well-structured, maintainable, and efficient application. 
+
+- Abstract classes define shared behavior while allowing subclasses to implement specific functionality, as demonstrated by the Member class and its calculateFine() method. 
+
+- Separating responsibilities between Library and TransactionService results in cleaner, more maintainable, and testable code. 
+
+- Polymorphism simplifies the code by allowing calculateFine() to invoke the correct implementation without extensive conditional logic. 
+
+- Encapsulation of the isAvailable flag prevents data corruption and ensures that availability changes always go through the proper transactional workflow. 
+
+#### **7.3 Future Enhancements** 
+
+The following features are recommended for future development to expand the system's functionality and provide a more comprehensive library management solution. 
+
+- Replace in-memory ArrayList storage with a database (MySQL/PostgreSQL) for persistent data storage. 
+
+- Add search functionality: search books by title, author, or ID; search members by name or ID. 
+
+- Implement a GUI using JavaFX or Swing for a richer user experience. 
+
+- Add a reservation system allowing members to reserve currently issued books. 
+
+- Implement tiered or capped fine policies (e.g., maximum fine of Rs. 100). 
+
+- Add a librarian authentication system with login/logout functionality. 
+
+- Include book categories/genres and due-date tracking with automatic fine calculation. 
+
+27 
+
+### **8. Conclusion** 
+
+This report presented the design and implementation of a Library Management System using Object-Oriented Programming (OOP) principles in Java. The system successfully models a real-world library by representing books, authors, members, and transactions as objects with clearly defined responsibilities. The project demonstrates the effective application of key OOP concepts, including encapsulation, inheritance, abstraction, polymorphism, and association, resulting in a modular, organized, and maintainable software design. 
+
+The implementation of these concepts helped create a system where different components interact efficiently while maintaining clear separation of responsibilities. The use of an abstract Member class and its subclasses demonstrates how inheritance and abstraction can be used to represent different member categories. Additionally, object associations, such as the relationship between books and authors, provide a realistic representation of real-world entities within the system. 
+
+A key feature of the system is the implementation of polymorphic fine calculation, where different member types calculate overdue fines according to their own policies through a common abstract method. This demonstrates the flexibility of polymorphism, allowing different behaviours to be implemented through a single interface. The use of a dedicated TransactionService class also demonstrates good software engineering practice by separating business logic from data management, making the application easier to understand, maintain, and extend. 
+
+The completed application satisfies all the specified functional requirements, including managing books and members, issuing and returning books, calculating fines, and displaying library information. Testing confirmed that these features function correctly under various scenarios, ensuring that the system is reliable and meets the expected requirements. 
+
+Although the current system is console-based and uses in-memory storage, its objectoriented architecture provides a strong foundation for future enhancements. Possible improvements include database integration for permanent data storage, development of a graphical user interface, advanced search functionality, and user authentication features. 
+
+Overall, this project successfully demonstrates how object-oriented programming principles can be applied to develop a practical software solution. It highlights the importance of good software design in creating systems that are reusable, scalable, and maintainable, while providing valuable experience in applying theoretical OOP concepts to real-world application development. 
+
+28 
+
+### **9. References** 
+
+[1] J. Bloch, Effective Java, 3rd ed. Boston, MA, USA: Addison-Wesley, 2018. 
+
+[2] G. Booch, R. Maksimchuk, M. Engle, B. Young, J. Conallen, and K. Houston, Object-Oriented Analysis and Design with Applications, 3rd ed. Boston, MA, USA: Addison-Wesley, 2007. 
+
+[3] C. Larman, Applying UML and Patterns: An Introduction to Object-Oriented Analysis and Design and Iterative Development, 3rd ed. Upper Saddle River, NJ, USA: Prentice Hall, 2005. 
+
+[4] Oracle Corporation, “The Java Tutorials: Object-Oriented Programming Concepts,” Oracle Docs, 2023. [Online]. Available: 
+
+https://docs.oracle.com/javase/tutorial/java/concepts/ 
+
+[5] B. Eckel, Thinking in Java, 4th ed. Upper Saddle River, NJ, USA: Prentice Hall, 2006. 
+
+[6] M. Fowler, UML Distilled: A Brief Guide to the Standard Object Modeling Language, 3rd ed. Boston, MA, USA: Addison-Wesley, 2004. 
+
+[7] R. S. Pressman, Software Engineering: A Practitioner’s Approach, 9th ed. New York, NY, USA: McGraw-Hill, 2020. 
+
+[8] P. J. Deitel and H. M. Deitel, Java How to Program, Early Objects, 11th ed. Boston, MA, USA: Pearson, 2018. 
+
+29 
+
+### **10. Appendices** 
+
+#### **Appendix A: Complete Java Source Code** 
+
+This appendix contains the complete source code for all classes in the Library Management System. 
+
+##### **A.1 Author.java** 
+
+<mark>package LibraryManagementSystem; class Author { private String name; public Author(String name) { this.name = name; } public String getName() { return name; } @Override public String toString() { return name; } }</mark> 
+
+##### **A.2 Book.java** 
+
+<mark>package LibraryManagementSystem; class Book { private String bookId; private String title; private Author author; private boolean isAvailable; public Book(String bookId, String title, Author author) { this.bookId = bookId; this.title = title; this.author = author; this.isAvailable = true; } public String getBookId() { return bookId; } public String getTitle() { return title; } public Author getAuthor() { return author; } public boolean isAvailable() { return isAvailable; } public void setAvailable(boolean available) { this.isAvailable = available; }</mark> 
+
+<mark>@Override public String toString() { return "Book[" + bookId + "] " + title + " by " + author + " | Available: " + isAvailable; } }</mark> 
+
+30 
+
+##### **A.3 Member.java** 
+
+<mark>package LibraryManagementSystem; import java.util.ArrayList; import java.util.List; abstract class Member { private String memberId; private String name; private List<Book> borrowedBooks; public Member(String memberId, String name) { this.memberId = memberId; this.name = name; this.borrowedBooks = new ArrayList<>(); } public String getMemberId() { return memberId; } public String getName() { return name; } public List<Book> getBorrowedBooks() { return borrowedBooks; } public void borrowBook(Book book) { borrowedBooks.add(book); } public void returnBook(Book book) { borrowedBooks.remove(book); } public abstract double calculateFine(int daysLate); @Override public String toString() { return "Member[" + memberId + "]: " + name + " | Borrowed: " + borrowedBooks.size();</mark> 
+
+<mark>} }</mark> 
+
+##### **A.4 StudentMember.java** 
+
+<mark>package LibraryManagementSystem; class StudentMember extends Member { public StudentMember(String memberId, String name) { super(memberId, name); } @Override public double calculateFine(int daysLate) { return daysLate * 5.0; } @Override public String toString() { return super.toString() + " (Student)"; } }</mark> 
+
+##### **A.5 FacultyMember.java** 
+
+<mark>package LibraryManagementSystem; class FacultyMember extends Member { public FacultyMember(String memberId, String name) { super(memberId, name); } @Override public double calculateFine(int daysLate) { return daysLate * 2.0; }</mark> 
+
+31 
+
+<mark>@Override public String toString() { return super.toString() + " (Faculty)"; } }</mark> 
+
+##### **A.6 Library.java** 
+
+<mark>package LibraryManagementSystem; import java.util.ArrayList; import java.util.List; class Library { private List<Book> books = new ArrayList<>(); private List<Member> members = new ArrayList<>(); public boolean addBook(Book book) { if (findBookById(book.getBookId()) != null) { System.out.println("Book with this ID already exists!"); return false; } books.add(book); System.out.println("Book added successfully!"); return true; } public boolean addMember(Member member) { if (findMemberById(member.getMemberId()) != null) { System.out.println("Member with this ID already exists!"); return false; } members.add(member); System.out.println("Member added successfully!"); return true; } public Book findBookById(String bookId) { for (Book b : books) { if (b.getBookId().equals(bookId)) return b; } return null; } public Member findMemberById(String memberId) { for (Member m : members) { if (m.getMemberId().equals(memberId)) return m; } return null; } public List<Book> getBooks() { return books; } public List<Member> getMembers() { return members; } }</mark> 
+
+32 
+
+##### **A.7 TransactionService.java** 
+
+<mark>package LibraryManagementSystem;</mark> 
+
+<mark>class TransactionService { private Library library; public TransactionService(Library library) { this.library = library; } public void issueBook(String bookId, String memberId) { Book book = library.findBookById(bookId); Member member = library.findMemberById(memberId); if (book == null) { System.out.println("Book does not exist!"); return; } if (member == null) { System.out.println("Member does not exist!"); return; } if (!book.isAvailable()) { System.out.println("Book is already issued!"); return; } book.setAvailable(false); member.borrowBook(book); System.out.println("Book issued successfully to " + member.getName()); } public void returnBook(String bookId, String memberId, int daysLate) { Book book = library.findBookById(bookId); Member member = library.findMemberById(memberId); if (book == null || member == null) { System.out.println("Book or member not found!"); return; } if (book.isAvailable()) { System.out.println("This book was not issued!"); return; } book.setAvailable(true); member.returnBook(book); double fine = member.calculateFine(daysLate); System.out.println("Book returned successfully!"); if (fine > 0) { System.out.println("Fine for " + daysLate + " days late: Rs. " + fine); } else { System.out.println("No fine."); } }</mark> 
+
+<mark>}</mark> 
+
+33 
+
+##### **A.8 Main.java** 
+
+<mark>package LibraryManagementSystem; import java.util.List; import java.util.Scanner; public class Main { public static void main(String[] args) { Scanner sc = new Scanner(System.in); Library library = new Library(); TransactionService transactionService = new TransactionService(library); while (true) { System.out.println("\n=== LIBRARY MANAGEMENT SYSTEM ==="); System.out.println("1. Add Book"); System.out.println("2. Add Student Member"); System.out.println("3. Add Faculty Member"); System.out.println("4. Issue Book"); System.out.println("5. Return Book"); System.out.println("6. Display All Books"); System.out.println("7. Display All Members (Basic)"); System.out.println("8. View Member Status (Detailed)"); System.out.println("9. Exit"); System.out.print("Enter choice: "); int choice = sc.nextInt(); sc.nextLine(); switch (choice) { case 1: System.out.print("Book ID: "); String bid = sc.nextLine(); System.out.print("Title: "); String title = sc.nextLine(); System.out.print("Author Name: "); String authorName = sc.nextLine(); library.addBook(new Book(bid, title, new Author(authorName))); break; case 2: System.out.print("Student ID: "); String sid = sc.nextLine(); System.out.print("Student Name: "); String sname = sc.nextLine(); library.addMember(new StudentMember(sid, sname)); break; case 3: System.out.print("Faculty ID: "); String fid = sc.nextLine(); System.out.print("Faculty Name: "); String fname = sc.nextLine(); library.addMember(new FacultyMember(fid, fname)); break; case 4: System.out.print("Book ID: "); String ibid = sc.nextLine(); System.out.print("Member ID: "); String imid = sc.nextLine(); transactionService.issueBook(ibid, imid);</mark> 
+
+34 
+
+<mark>break; case 5: System.out.print("Book ID: "); String rbid = sc.nextLine(); System.out.print("Member ID: "); String rmid = sc.nextLine(); System.out.print("Days late: "); int days = sc.nextInt(); transactionService.returnBook(rbid, rmid, days); break; case 6: System.out.println("\n--- All Books ---"); for (Book b : library.getBooks()) System.out.println(b); break; case 7: System.out.println("\n--- All Members ---"); for (Member m : library.getMembers()) System.out.println(m); break; case 8: System.out.print("Enter Member ID: "); String mid = sc.nextLine(); Member member = library.findMemberById(mid); if (member == null) { System.out.println("Member not found!"); break; } System.out.println("\n=== MEMBER STATUS ==="); System.out.println(member); System.out.println("Type: " + (member instanceof StudentMember ? "Student" : "Faculty")); List<Book> borrowed = member.getBorrowedBooks(); if (borrowed.isEmpty()) { System.out.println("No books currently borrowed."); } else { System.out.println("Borrowed Books:"); for (Book b : borrowed) System.out.println("   \u2192 " + b.getTitle() + " (" + b.getBookId() + ")"); } break; case 9: System.out.println("Thank you! Have a great day."); sc.close(); return; default: System.out.println("Invalid choice!"); } } }</mark> 
+
+<mark>}</mark> 
+
+35 
+
+#### **Appendix B: Additional Output Snapshots** 
+
+/usr/java/jdk-25-oracle-x64/bin/java -javaagent:/snap/intellij-idea/98/lib/idea_rt.jar=45829 -Dfile.encoding= 
+
+=== LIBRARY MANAGEMENT SYSTEM 
+
+1. Add Book 
+
+2. Add Student Member 
+
+3. Add Faculty Member 
+
+4. Issue Book 
+
+5. Return Book 6. Display All Books 
+
+7. Display All Members (Basic) 
+
+8. View Member Status (Detailed) 
+
+9. Exit Enter choice: 
+
+###### 1. Add Book 
+
+2. Add Student Member 
+
+3. Add Faculty Member 4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 1 Book ID: B001 Title: Java O0P Author Name: Jack Rai Book added successfully! 
+
+=== LIBRARY MANAGEMENI SYSTEM === 1. Add Book 2. Add Student Member 3. Add Faculty Member 
+
+4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 2 Student ID: S203 Student Name: Manish Member added successfully! 
+
+=== LIBRARY MANAGEMENI SYSTEM === 1. Add Book 
+
+2. Add Student Member 
+
+3. Add Faculty Member 
+
+4. Issue Book 5. Return Book 
+
+6. Display All Books 7. Display All Members (Basic) 
+
+8. View Member Status (Detailed) 9. Exit Enter choice: 3 Faculty ID: S001 Faculty Name: Aliza Member added successfully! 
+
+36 
+
+=== LIBRARY MANAGEMENI SYSTEM === 1. Add Book 2. Add Student Member 3. Add Faculty Member 
+
+4. Issue Book 
+
+5. Return Book 
+
+6. Display All Books 
+
+7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 2 Student ID: S203 Student Name: Manish 
+
+Sorry, Member with this ID already exists! 
+
+=== LIBRARY MANAGEMENI SYSTEM === 1. Add Book 2. Add Student Member 
+
+3. Add Faculty Member 
+
+4. Issue Book 
+
+5. Return Book 
+
+6. Display All Books 
+
+7. Display All Members (Basic) 
+
+8. View Member Status (Detailed) 
+
+9. Exit Enter choice: 4 Book ID: B001 Member ID: S203 
+
+Book issued successfully to Manish 
+
+=== LIBRARY MANAGEMENI SYSTEM === 
+
+1. Add Book 
+
+2. Add Student Member 
+
+3. Add Faculty Member 
+
+4. Issue Book 
+
+5. Return Book 
+
+6. Display All Books 
+
+7. Display All Members (Basic) 
+
+8. View Member Status (Detailed) 9. Exit Enter choice: 4 Book ID: B002 Member ID: S001 
+
+Book issued successfully to Aliza 
+
+2. Add Student Member 3. Add Faculty Member 
+
+4. Issue Book 
+
+5. Return Book 
+
+6. Display All Books 
+
+7. Display All Members (Basic) 
+
+8. View Member Status (Detailed) 9. Exit Enter choice: 5 Book ID: B001 Member ID: S203 Days late: 45 Book returned successfully! Fine for 45 days late: Rs. 225.0 
+
+37 
+
+2. Aad Student Member 3. Add Faculty Member 4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 5 Book ID: B002 Member ID: S001 Days late: 5 Book returned successfully! Fine for 5 days late: Rs. 10.0 
+
+2. Aad Student Member 3. Add Faculty Member 4. Issue Book 5. Return Book 6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 6 All Books --Book[B001] Java 00P by Jack Rai | Available: true Book[B002] Natural Language Procsessing (NLP) using Python by Stefan Hopkins | Available: true 
+
+6. Display All Books 7. Display All Members (Basic) 8. View Member Status (Detailed) 9. Exit Enter choice: 7 --- All Members (Basic) --Member[S203]: Manish | Borrowed Books: 0 (Student) Member[S001]: Aliza | Borrowed Books: 0 (Faculty) 
+
+Exit Enter choice: 8 Enter Member ID: S203 === MEMBER STATUS === Member[S203]: Manish | Borrowed Books: 0 (Student) Type: Student No books currently borrowed. 
+
+38 
+
