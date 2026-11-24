@@ -1,0 +1,3977 @@
+(function () {
+    'use strict';
+
+    /**
+     * SHA-512 hex checksum. Identical algorithm and output format to V1's hash.ts
+     * (chunks recorded in the V1 database use this exact hash format).
+     */
+    async function checksum(str) {
+        const encoded = new TextEncoder().encode(str);
+        const rawHash = await crypto.subtle.digest("SHA-512", encoded);
+        const bytes = new Uint8Array(rawHash);
+        let hex = "";
+        for (let i = 0; i < bytes.length; i++) {
+            hex += bytes[i].toString(16).padStart(2, "0");
+        }
+        return hex;
+    }
+
+    /**
+     * Strips a trailing '#' or '/' from the given URL. Mirrors V1's URL-cleaning
+     * logic (which was duplicated 3 times in V1) - extracted into one place.
+     *
+     * Note: V1 had a subtle bug where '/#' would only strip the '#'. This V2
+     * version strips both: trailing '#' first, then trailing '/'.
+     */
+    function cleanPageUrl(href) {
+        let url = href;
+        if (url.endsWith("#"))
+            url = url.slice(0, -1);
+        if (url.endsWith("/"))
+            url = url.slice(0, -1);
+        return url;
+    }
+    /** Base64-encoded URL for query strings (matches V1's btoa() usage). */
+    function encodePageUrl(href) {
+        return typeof window !== "undefined"
+            ? window.btoa(cleanPageUrl(href))
+            : Buffer.from(cleanPageUrl(href), "utf-8").toString("base64");
+    }
+
+    /**
+     * Strips <span> tags inserted by the V2 annotator (and the V1 annotator).
+     * Matches both bare <span> and spans carrying `data-translation-*` attributes
+     * - real content spans (with class/id/style/etc) are left alone.
+     *
+     * The annotator only emits bare <span>...</span> in V2 (and V1 did the same in
+     * practice because SPAN is in InlineOrIgnored), but we keep the
+     * `data-translation-*` branch so that any DOM that's been re-annotated through
+     * an alternate code path is still cleaned up correctly.
+     */
+    function stripAnnotationSpans(html) {
+        return html.replace(/<span(?:\s+data-translation-[^>]*)?>|<\/span>/g, "");
+    }
+    /** Strips zero-width spaces (U+200B) - sometimes present in CMS-authored HTML. */
+    function stripZeroWidthSpaces(html) {
+        return html.replace(/​/g, "");
+    }
+
+    const DEFAULT_API_VERSIONS = {
+        visibility: "v2",
+        languages: "v2",
+        translation: "v2",
+    };
+    /**
+     * Build the URL path for an endpoint given the apiBaseURL and the per-endpoint
+     * version selection.
+     *
+     *   buildEndpointUrl("https://api/", "visibility", { visibility: "v2" })
+     *   → "https://api/v2/visibility"
+     */
+    function buildEndpointUrl(apiBaseURL, endpoint, versions = {}) {
+        const v = versions[endpoint] ?? DEFAULT_API_VERSIONS[endpoint];
+        const base = apiBaseURL.endsWith("/") ? apiBaseURL : apiBaseURL + "/";
+        return v === "v1" ? `${base}${endpoint}` : `${base}v2/${endpoint}`;
+    }
+
+    /**
+     * Tiny config holder for the V2 stack. Unlike V1's Configuration this is
+     * intentionally minimal - it's a shared bag of immutable bootstrap data,
+     * not a god-object holding language cookies, UI state, prerelease keys,
+     * etc. UI state lives in the UI module; per-request data lives in API
+     * contexts.
+     */
+    class Configuration {
+        data;
+        constructor(data) {
+            this.data = data;
+        }
+        get apiBaseURL() {
+            return this.data.apiBaseURL;
+        }
+        get cdnURL() {
+            return this.data.cdnURL;
+        }
+        get apiVersions() {
+            return this.data.apiVersions ?? {};
+        }
+        get translationVersion() {
+            return this.data.translationVersion ?? "unknown";
+        }
+    }
+    /**
+     * Loads configuration.conf from a URL. Validates the minimum required
+     * fields. Throws on missing/empty apiBaseURL since nothing works without it.
+     */
+    async function loadConfigFromFileUrl(fromUrl) {
+        let raw;
+        try {
+            const res = await fetch(fromUrl);
+            if (!res.ok)
+                throw new Error(`config fetch HTTP ${res.status}`);
+            raw = await res.json();
+        }
+        catch (e) {
+            throw new Error(`Couldn't load V2 config from ${fromUrl}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (raw === null || typeof raw !== "object") {
+            throw new Error("V2 config was not an object");
+        }
+        const obj = raw;
+        if (typeof obj.apiBaseURL !== "string" || obj.apiBaseURL === "") {
+            throw new Error("V2 config missing apiBaseURL");
+        }
+        // cdnURL is required for asset paths but tolerate missing - V2 may not
+        // need it for all use cases (e.g. ha-server).
+        return new Configuration({
+            apiBaseURL: obj.apiBaseURL,
+            cdnURL: typeof obj.cdnURL === "string" ? obj.cdnURL : "",
+            translationVersion: obj.translationVersion,
+            apiVersions: obj.apiVersions,
+        });
+    }
+
+    /**
+     * Tag classifications used by the chunker.
+     *
+     * Kept byte-identical to V1 with one exception: V1's `InlineOrIgnored` set
+     * included "ALT", which is not a real HTML element name (`alt` is an
+     * attribute). The check against it never matched anything, so removing it
+     * cannot affect chunking output.
+     */
+    const AlwaysIgnoredTags = new Set([
+        "SCRIPT",
+        "STYLE",
+        "IFRAME",
+        "LINK",
+        "META",
+        "BR",
+        "IMG",
+    ]);
+    const InlineOrIgnored = new Set([
+        "SCRIPT",
+        "STYLE",
+        "IFRAME",
+        "LINK",
+        "META",
+        "BR",
+        "I",
+        "B",
+        "U",
+        "S",
+        "EM",
+        "STRONG",
+        "A",
+        "SPAN",
+        "SUP",
+        "SUB",
+    ]);
+    /** True if `str` contains nothing but whitespace / zero-width characters. */
+    function nonDisplayed(str) {
+        return !/[^\s\n\r ​‍‌﻿⁠]/.test(str);
+    }
+    /** Type guard: thing is an Element with getAttribute. Mirrors V1's `lazyElementGuard`. */
+    function isElement(thing) {
+        if (thing == null)
+            return false;
+        const maybe = thing;
+        return typeof maybe.getAttribute === "function";
+    }
+
+    /**
+     * Walks the DOM once and annotates every block-eligible element with
+     * `data-translation-block` and a stable `data-translation-id`. Wraps any
+     * non-empty text node that's a direct child of a block in a `<span>` so
+     * later mutations can be observed at element level.
+     *
+     * Idempotent: safe to call multiple times on the same root. If an element
+     * already has a `data-translation-id` we keep it (and don't bump the
+     * counter), so re-running over a partially-annotated tree converges to the
+     * same numbering.
+     *
+     * Returns whether `root` (or any descendant) is a block.
+     *
+     * Output contract — must match V1's `parser.annotateDOM` byte-for-byte:
+     *   - Same set of nodes wrapped in `<span>`
+     *   - Same `data-translation-id` numbering (depth-first pre-order)
+     *   - `data-translation-block="true"` on leaf blocks, `"false"` on containers
+     *     that have block descendants
+     */
+    class Annotator {
+        /** Counter for the next `data-translation-id`. Starts at 0 to match V1. */
+        annotatedElementCount = 0;
+        annotate(node) {
+            if (node == null || node.nodeName == null)
+                return false;
+            if (InlineOrIgnored.has(node.nodeName))
+                return false;
+            if (node.nodeName === "#text") {
+                // Skip pure-whitespace text nodes (V1 parity)
+                if ((node.textContent ?? "").trim() === "")
+                    return false;
+                // Wrap the text node in a <span> and recurse on the span - this gives
+                // the text its own element so we can observe attribute mutations later.
+                const span = document.createElement("span");
+                span.appendChild(node.cloneNode(true));
+                node.parentNode?.replaceChild(span, node);
+                return this.annotate(span);
+            }
+            if (isElement(node)) {
+                node.setAttribute("data-translation-block", "true");
+                // Idempotency: keep an existing id if there is one.
+                if (!node.getAttribute("data-translation-id")) {
+                    node.setAttribute("data-translation-id", String(this.annotatedElementCount));
+                    this.annotatedElementCount++;
+                }
+            }
+            let containsBlock = false;
+            // Note: childNodes is live, but the only way we mutate it is by replacing
+            // a text node with a span of equal position, so iteration is safe.
+            for (const child of Array.from(node.childNodes)) {
+                // Bitwise OR-equals on bool would coerce - keep an explicit boolean OR.
+                containsBlock = this.annotate(child) || containsBlock;
+            }
+            if (containsBlock && isElement(node)) {
+                // Demote container blocks - their children are the actual leaves.
+                node.setAttribute("data-translation-block", "false");
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Walks the annotated DOM and produces one Chunk per leaf block.
+     *
+     * Combines what V1 did across `traverseDOM` + `translateElement` into one
+     * coherent function. Output strings are byte-identical to V1's chunk-list:
+     *
+     *   - Path A (all-text children):       innerHTML.trim() of the block element
+     *   - Path B (single-text descendant):  textContent.trim() of the deepest text
+     *   - Path C (complex nested):          innerHTML.trim() of the deepest single
+     *                                       non-text element in the chain
+     *
+     * Skips elements with `data-notranslate` (matches V1).
+     */
+    function extractChunks(root) {
+        const chunks = [];
+        walkBlocks(root, chunks);
+        return chunks;
+    }
+    function walkBlocks(node, out) {
+        if (!isElement(node))
+            return;
+        if (node.getAttribute("data-notranslate") != null)
+            return;
+        // Same-shape filter as V1's translateElement: skip <script>, <style>,
+        // <iframe>, <link>, <meta>, <br>, <img>.
+        if (AlwaysIgnoredTags.has(node.nodeName))
+            return;
+        const block = node.getAttribute("data-translation-block");
+        // Container - recurse to find the leaves underneath.
+        if (block === "false") {
+            for (const child of Array.from(node.children)) {
+                walkBlocks(child, out);
+            }
+            return;
+        }
+        // V1-parity safety net (translation-js/src/translator.ts:175-185):
+        // V1's translateElement bails out before chunking when the element has
+        // more than one direct child and any of those children itself carries a
+        // `data-translation-block` attribute (either "true" or "false"). The
+        // rationale is: if a descendant has already been recorded as a
+        // translation block, treating us as a leaf would swallow that descendant
+        // into one giant chunk - which the translation API can't process and
+        // which loses the descendant's individual translation row.
+        //
+        // The annotator normally prevents this by demoting the parent to
+        // `data-translation-block="false"` whenever it has block-producing
+        // children, but a few real-world patterns slip past that guarantee:
+        //   - Angular sprinkles <!----> placeholders next to real <div> content;
+        //     a stale annotation pass that ran before the divs arrived may leave
+        //     the parent stuck at "true" until the next mutation-driven re-pass.
+        //   - One-shot callers (`Translator.translateAll`, `extractChunks` on a
+        //     freshly-rendered page) get whatever state the annotator left
+        //     behind - no observer to re-run the demotion.
+        //   - Inline ancestors (<span>, <a>) are skipped by the annotator
+        //     entirely, so block-producing descendants inside them never trigger
+        //     the parent's containsBlock signal.
+        //
+        // Symptom in the wild: a single chunk whose `Content` begins with
+        // `\t<!---->\n\t<div class="...">...` and runs to many KB, because the
+        // entire subtree was treated as one leaf. The translation API then
+        // either rejects the chunk for size or simply returns nothing usable.
+        //
+        // Fix: mirror V1's check at chunk-extraction time. If any direct child
+        // is an element with `data-translation-block` set, treat us as a
+        // container and recurse, so each block-bearing descendant produces its
+        // own chunk. Cheap (O(direct children), bails on first match) and
+        // strictly more correct than V1's deferred bail in translateElement
+        // because the bad chunk never enters the chunk list in the first place.
+        if (node.childNodes.length > 1) {
+            for (const child of Array.from(node.childNodes)) {
+                if (isElement(child) &&
+                    child.getAttribute("data-translation-block") != null) {
+                    for (const elementChild of Array.from(node.children)) {
+                        walkBlocks(elementChild, out);
+                    }
+                    return;
+                }
+            }
+        }
+        // Otherwise: treat as a block (chunk + don't recurse).
+        //
+        // V1's nodeIsBlock returns true if data-translation-block is anything
+        // OTHER than "false" - explicitly including elements with no attribute at
+        // all (because `null !== "false"`). That means V1 chunks unannotated
+        // inline elements (<a>, <span>, etc) that are direct children of
+        // containers - things like wrapper <a> tags around a div, the wrapped
+        // text spans inside <li>s with mixed content, etc. We mirror that exactly
+        // so the chunk list matches.
+        //
+        // The walk-down logic for single-child chains lives in chunkFromLeafBlock
+        // and matches V1's path-1+hasOneChild behaviour.
+        const chunk = chunkFromLeafBlock(node);
+        if (chunk)
+            out.push(chunk);
+    }
+    function chunkFromLeafBlock(elReal) {
+        // V1 also skipped chunks whose text was effectively empty - we mirror that.
+        const trimmedText = (elReal.textContent ?? "").trim();
+        if (nonDisplayed(trimmedText))
+            return null;
+        const idAttr = elReal.getAttribute("data-translation-id");
+        // V1 falls back to "0" if missing; we do the same so unmounted/foreign
+        // elements still produce a deterministic id.
+        const id = idAttr != null ? parseInt(idAttr, 10) : 0;
+        // ===== Path selection (mirrors V1's translateElement.allText logic) =====
+        // V1 considers childNodes (not children), so text-only blocks with
+        // multiple text-node siblings still count as "all text".
+        const allText = elReal.childNodes.length > 0 &&
+            Array.from(elReal.childNodes).every((n) => n.nodeName === "#text");
+        let rawText;
+        let extractedFromElement = elReal;
+        if (allText) {
+            // Path A: pure-text block. Use innerHTML so any remaining annotation
+            // spans are preserved for later stripping (matches V1 path).
+            rawText = (elReal.innerHTML ?? "").trim();
+        }
+        else {
+            // Walk down single-child chains until we hit either the deepest single
+            // non-text element or a #text node. Mirrors V1's translateElement.
+            let node = elReal;
+            while (node.childNodes.length === 1 &&
+                node.childNodes[0].nodeName !== "#text") {
+                node = node.childNodes[0];
+            }
+            if (node.nodeName === "#text") {
+                // Path B: single-text descendant. textContent (no HTML).
+                rawText = (node.textContent ?? "").trim();
+                // No element to record for this path - keep the leaf block.
+            }
+            else if (isElement(node)) {
+                // Path C: complex nested - innerHTML of the deepest reached element.
+                rawText = (node.innerHTML ?? "").trim();
+                extractedFromElement = node;
+            }
+            else {
+                rawText = "";
+            }
+        }
+        const text = stripAnnotationSpans(rawText);
+        return {
+            id,
+            text,
+            element: extractedFromElement,
+            blockElement: elReal,
+        };
+    }
+
+    /**
+     * User-input guard.
+     *
+     * Goal: text a member of the public has typed into a page must never be sent
+     * to the translation API or recorded as a chunk — while the page's *source*
+     * content inside form elements (default textarea text, option labels, labels
+     * and legends) keeps chunking exactly as V1 did, so Lambda-chunker parity is
+     * preserved. The guard therefore never excludes elements; it excludes
+     * *changes* and *echoes*:
+     *
+     *   1. Form-control values that differ from their default (`value` vs
+     *      `defaultValue`, selected file names). Values typed into <input> and
+     *      <textarea> never reach DOM text nodes, so this only matters when the
+     *      page echoes them somewhere else (form.io "review" steps, datagrids,
+     *      confirmation pages). Any chunk whose text equals — or, for values of
+     *      4+ characters, contains — such a value is dropped.
+     *   2. Editable regions (`contenteditable`, `role="textbox"`) whose text has
+     *      changed from what it was when first seen. Typing there *does* mutate
+     *      DOM text nodes, so the chunk itself would otherwise be re-extracted.
+     *
+     * In a headless chunker run nothing has been typed, so every value equals its
+     * default and no editable region has changed: the guard is a no-op there.
+     *
+     * Values are remembered for the lifetime of the page as they are typed
+     * (`input` / `change` events), so an echo that appears after the input itself
+     * has been removed from the DOM — a wizard's review step, a confirmation
+     * panel — is still recognised.
+     *
+     * Known limits (documented for the client): values shorter than 4 characters
+     * are only matched by equality; values rendered after a full navigation to a
+     * page where the inputs never existed (e.g. a server-rendered confirmation
+     * page) are not known to the guard, and transformed echoes (reformatted dates,
+     * upper-cased names) do not match. The record modes expose a manual Pause for
+     * those cases.
+     */
+    const MIN_CONTAINS_LENGTH = 4;
+    function isUserEditable(el) {
+        if (!el)
+            return false;
+        const html = el;
+        if (html.isContentEditable)
+            return true;
+        const ce = el.getAttribute("contenteditable");
+        if (ce != null && ce.toLowerCase() !== "false")
+            return true;
+        return el.getAttribute("role") === "textbox";
+    }
+    /** True when `node` is inside (or is) a user-editable region. */
+    function isInsideUserEditable(node) {
+        let el = node instanceof Element ? node : node?.parentElement ?? null;
+        while (el) {
+            if (isUserEditable(el))
+                return true;
+            el = el.parentElement;
+        }
+        return false;
+    }
+    function escapeHtml(s) {
+        return s
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+    /**
+     * Tracks what the user has entered on the page. Cheap to call repeatedly: one
+     * querySelectorAll over form controls and editable regions.
+     */
+    class UserInputGuard {
+        root;
+        /** Initial text of each editable region, captured the first time it is seen. */
+        editableBaseline = new WeakMap();
+        /**
+         * Every user-entered value seen so far on this page, kept even after the
+         * control that held it is gone. In-memory only; never persisted.
+         */
+        remembered = new Set();
+        listening = null;
+        constructor(root = () => document.body) {
+            this.root = root;
+        }
+        /**
+         * Start remembering values as they are typed. Idempotent. Uses the capture
+         * phase on the root so host-page handlers that stop propagation can't hide
+         * a value from us.
+         */
+        attach() {
+            if (this.listening)
+                return;
+            const root = this.root();
+            const handler = (e) => this.remember(e.target);
+            root.addEventListener("input", handler, true);
+            root.addEventListener("change", handler, true);
+            this.listening = { root, handler };
+        }
+        detach() {
+            if (!this.listening)
+                return;
+            this.listening.root.removeEventListener("input", this.listening.handler, true);
+            this.listening.root.removeEventListener("change", this.listening.handler, true);
+            this.listening = null;
+        }
+        remember(target) {
+            if (!(target instanceof Element))
+                return;
+            const add = (v) => {
+                const t = (v ?? "").trim();
+                if (t.length > 0)
+                    this.remembered.add(t);
+            };
+            if (target instanceof HTMLInputElement) {
+                const type = (target.type || "text").toLowerCase();
+                if (type === "file") {
+                    for (const f of Array.from(target.files ?? []))
+                        add(f.name);
+                    return;
+                }
+                if (UserInputGuard.isValueInput(type) && target.value !== target.defaultValue)
+                    add(target.value);
+                return;
+            }
+            if (target instanceof HTMLTextAreaElement) {
+                if (target.value !== target.defaultValue)
+                    add(target.value);
+                return;
+            }
+            const region = this.enclosingEditable(target);
+            if (region) {
+                this.prime();
+                const now = (region.textContent ?? "").trim();
+                if (now !== (this.editableBaseline.get(region) ?? ""))
+                    add(now);
+            }
+        }
+        static isValueInput(type) {
+            return !(type === "hidden" || type === "submit" || type === "button" || type === "reset" ||
+                type === "image" || type === "checkbox" || type === "radio" || type === "range" ||
+                type === "color");
+        }
+        /** Record the current text of every editable region as its baseline. */
+        prime() {
+            for (const el of this.editableRegions()) {
+                if (!this.editableBaseline.has(el)) {
+                    this.editableBaseline.set(el, (el.textContent ?? "").trim());
+                }
+            }
+        }
+        /** Collects every user-entered value currently on the page. */
+        snapshot() {
+            const values = new Set();
+            const add = (v) => {
+                const t = (v ?? "").trim();
+                if (t.length > 0)
+                    values.add(t);
+            };
+            for (const v of this.remembered)
+                values.add(v);
+            const root = this.root();
+            const controls = root.querySelectorAll("input, textarea");
+            for (const c of Array.from(controls)) {
+                if (c instanceof HTMLInputElement) {
+                    const type = (c.type || "text").toLowerCase();
+                    if (!UserInputGuard.isValueInput(type))
+                        continue;
+                    if (type === "file") {
+                        for (const f of Array.from(c.files ?? []))
+                            add(f.name);
+                        continue;
+                    }
+                    if (c.value !== c.defaultValue)
+                        add(c.value);
+                    continue;
+                }
+                if (c.value !== c.defaultValue)
+                    add(c.value);
+            }
+            this.prime();
+            for (const el of this.editableRegions()) {
+                const now = (el.textContent ?? "").trim();
+                const baseline = this.editableBaseline.get(el) ?? "";
+                if (now !== baseline)
+                    add(now);
+            }
+            return { values: Array.from(values) };
+        }
+        /**
+         * True when `text` (a chunk's text, possibly HTML) is, or contains, a
+         * user-entered value from `snapshot`.
+         */
+        static matches(text, snapshot) {
+            const t = text.trim();
+            if (t.length === 0)
+                return false;
+            for (const v of snapshot.values) {
+                if (t === v || t === escapeHtml(v))
+                    return true;
+                if (v.length >= MIN_CONTAINS_LENGTH && (t.includes(v) || t.includes(escapeHtml(v))))
+                    return true;
+            }
+            return false;
+        }
+        /**
+         * True when the chunk must not leave the page: its text echoes a user value,
+         * or its element sits in an editable region whose text the user has changed.
+         */
+        isUserEntered(text, blockElement, snapshot) {
+            if (UserInputGuard.matches(text, snapshot))
+                return true;
+            if (blockElement && isInsideUserEditable(blockElement)) {
+                const region = this.enclosingEditable(blockElement);
+                if (region) {
+                    const baseline = this.editableBaseline.get(region);
+                    const now = (region.textContent ?? "").trim();
+                    if (baseline !== undefined && baseline !== now)
+                        return true;
+                }
+            }
+            return false;
+        }
+        enclosingEditable(el) {
+            let cur = el;
+            while (cur) {
+                if (isUserEditable(cur))
+                    return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        }
+        editableRegions() {
+            const root = this.root();
+            const list = Array.from(root.querySelectorAll("[contenteditable], [role='textbox']"));
+            return list.filter(isUserEditable);
+        }
+    }
+
+    /**
+     * Long-lived chunk observer.
+     *
+     * Watches the DOM for mutations, debounces them into "quiet periods", then
+     * re-annotates and re-extracts. New chunks (those whose ids haven't been
+     * emitted before) are passed to the onChunks callback.
+     *
+     * Two contexts use this:
+     *   1. The reactive chunker (`getChunkListReactive`) wraps this and resolves
+     *      when the DOM has been quiet for `maxQuietPeriodMs` consecutive ms, OR
+     *      `maxMs` total has elapsed. Used by ha-server (Lambda) for one-shot
+     *      chunk-list extraction.
+     *   2. The live-page translator (V2) subscribes for the lifetime of the
+     *      page - each batch of new chunks gets translated and written back to
+     *      the DOM as soon as it appears, instead of waiting for the full
+     *      settling period.
+     *
+     * The observer is paused (disconnect → mutate → reconnect) around its own
+     * annotation pass so the wrap-text-nodes-in-spans mutations don't trigger
+     * a feedback loop. Callers that mutate the DOM in onChunks (translator
+     * writing translated text back) should also pause via the
+     * `pauseDuring()` helper.
+     */
+    class ChunkObserver {
+        root;
+        opts;
+        mo = null;
+        annotator = new Annotator();
+        quietTimer = null;
+        /**
+         * Tracks the text we last emitted for each chunk block element. A chunk
+         * is considered "fresh" - and re-emitted to the translator - when:
+         *
+         *   (a) the block element is brand new (never emitted), OR
+         *   (b) the chunk's current text differs from what we last emitted for
+         *       that element (a real content mutation, e.g. a `data-getfilesize`
+         *       script appending "(148KB PDF)" to anchor text after first
+         *       extraction), OR
+         *   (c) the block element is not yet marked `data-translated="true"`
+         *       (paranoia retry - re-test untranslated chunks against the DB
+         *       on every settle in case some mutation we couldn't precisely
+         *       detect now matches a stored chunk). The translator dedupes
+         *       same-(element, text) re-emits to a free no-op, so this is cheap.
+         *
+         * Keyed by the chunk's `blockElement` (DOM reference) rather than its
+         * `data-translation-id` because the annotator leaves some elements
+         * un-annotated (e.g. `<span class="edit-text">` falls under
+         * `InlineOrIgnored`), and the extractor falls those back to `id = 0`.
+         * Using id-as-key would collapse every un-annotated chunk into a single
+         * slot. The element reference is always unique, and a `WeakMap` lets
+         * removed-from-DOM elements be GC'd without manual bookkeeping.
+         *
+         * Stored value is the post-strip text (see `Chunk.text` contract in
+         * extractor.ts), so comparison is against the same string the translator
+         * sends to the API.
+         */
+        seenText = new WeakMap();
+        allChunks = [];
+        started = false;
+        constructor(root, opts) {
+            this.root = root;
+            this.opts = opts;
+        }
+        /** Begin observing. Performs an initial annotate+extract synchronously and
+         *  schedules the first emit after the quiet period elapses. */
+        start() {
+            if (this.started)
+                return;
+            this.started = true;
+            this.process();
+            this.scheduleEmit();
+            this.mo = new MutationObserver((records) => {
+                // Keystrokes inside contenteditable / role=textbox regions mutate text
+                // nodes directly. Re-annotating the whole page on every keystroke is
+                // wasted work, and the user-input guard drops those chunks anyway.
+                if (records.length > 0 && records.every((r) => isInsideUserEditable(r.target)))
+                    return;
+                this.scheduleEmit();
+            });
+            this.mo.observe(this.root, {
+                childList: true,
+                subtree: true,
+                characterData: true,
+            });
+        }
+        stop() {
+            this.started = false;
+            this.mo?.disconnect();
+            this.mo = null;
+            if (this.quietTimer) {
+                clearTimeout(this.quietTimer);
+                this.quietTimer = null;
+            }
+        }
+        /** Run a function while the observer is paused - useful for callers that
+         *  want to mutate the DOM (e.g. translator writing translated text back)
+         *  without retriggering ourselves. */
+        pauseDuring(fn) {
+            this.mo?.disconnect();
+            try {
+                return fn();
+            }
+            finally {
+                this.mo?.observe(this.root, {
+                    childList: true,
+                    subtree: true,
+                    characterData: true,
+                });
+            }
+        }
+        /** Snapshot of every chunk seen so far. */
+        get chunks() {
+            return this.allChunks;
+        }
+        scheduleEmit() {
+            if (this.quietTimer)
+                clearTimeout(this.quietTimer);
+            this.quietTimer = setTimeout(() => this.process(), this.opts.quietPeriodMs ?? 750);
+        }
+        process() {
+            // Disconnect to avoid the annotator's text-wrap mutations triggering
+            // another callback (which would reset the quiet timer indefinitely).
+            this.mo?.disconnect();
+            try {
+                this.annotator.annotate(this.root);
+                const chunks = extractChunks(this.root);
+                const fresh = [];
+                for (const c of chunks) {
+                    const last = this.seenText.get(c.blockElement);
+                    const textChanged = last !== c.text;
+                    const notYetTranslated = c.blockElement.getAttribute("data-translated") !== "true";
+                    // last === undefined → brand new element, emit.
+                    // text changed → real mutation (e.g. file-size suffix appended), emit.
+                    // unchanged text but not yet translated → paranoia retry, emit.
+                    if (last === undefined || textChanged || notYetTranslated) {
+                        fresh.push(c);
+                        this.seenText.set(c.blockElement, c.text);
+                        if (last === undefined)
+                            this.allChunks.push(c);
+                    }
+                }
+                if (fresh.length > 0) {
+                    this.opts.onChunks(fresh, this.allChunks);
+                }
+            }
+            finally {
+                if (this.started) {
+                    this.mo?.observe(this.root, {
+                        childList: true,
+                        subtree: true,
+                        characterData: true,
+                    });
+                }
+            }
+        }
+        /**
+         * Forget every (element → text) memo so the next `process()` treats
+         * every chunk as fresh. Used by the translator when switching into
+         * `visualRecordMode`, which needs to re-process even already-translated
+         * chunks. Reassigning a new `WeakMap` is the cleanup primitive -
+         * `WeakMap` has no `clear()`.
+         */
+        resetSeenText() {
+            this.seenText = new WeakMap();
+        }
+    }
+
+    /**
+     * V1 translation adapter. The V1 API only supports one chunk per request,
+     * so a "batch" is N parallel HTTP requests.
+     *
+     * V1 has a known response-casing quirk (some responses use `ResponseHTML`,
+     * others `responseHTML`) - we normalise it here so the rest of the
+     * pipeline doesn't have to care.
+     */
+    const v1TranslationApi = {
+        async translateBatch(inputs, ctx) {
+            return Promise.all(inputs.map((input) => translateOne(input, ctx)));
+        },
+    };
+    async function translateOne(input, ctx) {
+        const url = buildEndpointUrl(ctx.apiBaseURL, "translation", {
+            translation: "v1",
+        });
+        let body = {};
+        try {
+            // fetch() itself can throw on network failure, DNS resolution failure,
+            // CORS preflight rejection, or aborted requests. In cross-environment
+            // marionette setups (page CDN points to env A, translation editor is
+            // in env B) the iframe's translation API may not be reachable at all
+            // from the iframe's origin - we still want the marionette pipeline
+            // to come up so the editor's `setblock` messages can apply translations
+            // directly. So a fetch-level throw is treated as a soft miss: return
+            // translatedHtml=null and let the translator continue. Mirrors the
+            // V2-batch adapter (./../v2/translation.ts:73-93).
+            const res = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    Checksum: input.checksum,
+                    RawChunkText: input.rawText,
+                    RequestedLanguage: ctx.language,
+                    Page: ctx.page,
+                    PreRelease: ctx.prereleaseKey != null,
+                    PreReleaseKey: ctx.prereleaseKey ?? "",
+                    ManualRecord: ctx.manualRecord ?? false,
+                    recordModeKey: ctx.manualRecordKey ?? "",
+                    RecordSource: ctx.recordSource ?? "click",
+                }),
+            });
+            body = (await res.json());
+        }
+        catch {
+            return { checksum: input.checksum, translatedHtml: null };
+        }
+        const translated = (body.ResponseHTML ?? body.responseHTML);
+        return {
+            checksum: input.checksum,
+            translatedHtml: typeof translated === "string" ? translated : null,
+            highlightChunk: typeof body.highlightChunk === "boolean" ? body.highlightChunk : undefined,
+            mtChunkTranslation: typeof body.mtChunkTranslation === "boolean"
+                ? body.mtChunkTranslation
+                : undefined,
+            chunkId: typeof body.chunkId === "string" ? body.chunkId : undefined,
+        };
+    }
+
+    /**
+     * Maximum chunks per HTTP request to /v2/translations.
+     *
+     * The POC backend silently truncates the `results` array somewhere around
+     * 25 entries - sending 44 chunks returns 25 results with no error code and
+     * no indication the rest were dropped. Setting this to 25 ensures the
+     * `Chunks` array we send is never larger than what the server is willing
+     * to return, so every input gets a corresponding result.
+     *
+     * If you ever bump this, re-test against the largest page in `tests/parity/`
+     * with a fresh chunk set - the symptom is "first N chunks translate, the
+     * tail silently stays in the source language". When the backend exposes a
+     * documented limit (or a graceful error response when exceeded) we can
+     * raise this safely.
+     *
+     * Result-to-input matching is done by the `Checksum` field the backend
+     * echoes back in each result (see the wire-format block on
+     * `v2TranslationApi` for details), so reordered or partial responses still
+     * land each translation on the chunk it was actually for. The cap above
+     * remains as a belt-and-braces measure to maximise the translation hit
+     * rate against a backend that may otherwise drop the tail of large batches.
+     */
+    const MAX_CHUNKS_PER_REQUEST = 25;
+    /**
+     * V2 batch translation adapter. Sends N chunks in a single request rather
+     * than N parallel single-chunk requests, dramatically reducing time-to-
+     * translated-DOM on large pages.
+     *
+     * Wire format:
+     *
+     *   POST {apiBase}v2/translations
+     *   { RequestedLanguage, Page, PreRelease, PreReleaseKey, ManualRecord,
+     *     recordModeKey, Chunks: [{ Checksum, RawChunkText }, ...] }
+     *
+     *   Response:
+     *   { results: [{ Checksum, result: N, responseHTML?, highlightChunk?,
+     *                 mtChunkTranslation?, chunkId? }, ...] }
+     *
+     *   - Each result MUST include the `Checksum` field, echoed verbatim from
+     *     the corresponding input chunk's `Checksum`. This is the correlation
+     *     key the client uses to map results to inputs.
+     *   - `chunkId` is the STORED chunk's id from the database, not derived
+     *     from the input - it's passed through to `data-chunk-id` on the DOM
+     *     for admin/marionette use, never used for matching here.
+     *   - result code 8 = no translation found (matches V1's "result 8" miss).
+     *   - Endpoint name is plural ("translations") - V1 is singular ("translation").
+     *
+     * Why correlation by echoed `Checksum` rather than by array index or by
+     * `chunkId`:
+     *   - Index matching breaks if the backend ever drops, reorders, or
+     *     filters results (silent truncation past 25 chunks is a documented
+     *     occurrence) - shifts would mis-attribute translations to wrong
+     *     chunks, which is strictly worse than no translation.
+     *   - `chunkId` matching seems robust but breaks for any non-exact-match
+     *     lookup: when the backend tolerates whitespace differences (or any
+     *     other normalisation) between request and stored chunk, the returned
+     *     `chunkId` is the stored chunk's id, unrelated to the input's
+     *     checksum - so the client lookup fails and every translation is
+     *     reported as a miss despite the API having returned valid German.
+     *   - Echoing the input `Checksum` is unambiguous: the client picked the
+     *     checksum, the backend echoes it verbatim, no derivation, no
+     *     interpretation, no normalisation gap.
+     */
+    const v2TranslationApi = {
+        async translateBatch(inputs, ctx) {
+            if (inputs.length === 0)
+                return [];
+            const base = ctx.apiBaseURL.endsWith("/")
+                ? ctx.apiBaseURL
+                : ctx.apiBaseURL + "/";
+            const url = `${base}v2/translations`;
+            const groups = chunkArray(inputs, MAX_CHUNKS_PER_REQUEST);
+            const settled = await Promise.all(groups.map((g) => sendBatch(url, g, ctx)));
+            return settled.flat();
+        },
+    };
+    async function sendBatch(url, inputs, ctx) {
+        // In record mode a transport / HTTP failure must surface as a definite
+        // "not linked" so RecordSession marks the chunk failed (and retries), rather
+        // than as "no outcome reported", which it reserves for legacy backends.
+        const failure = () => inputs.map((i) => ({
+            checksum: i.checksum,
+            translatedHtml: null,
+            ...(ctx.manualRecord ? { linkedToPage: false, recordedNow: false } : {}),
+        }));
+        let body = {};
+        try {
+            const res = await fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    RequestedLanguage: ctx.language,
+                    Page: ctx.page,
+                    PreRelease: ctx.prereleaseKey != null,
+                    PreReleaseKey: ctx.prereleaseKey ?? "",
+                    ManualRecord: ctx.manualRecord ?? false,
+                    // One spelling only: the backend serializer is case-insensitive and
+                    // rejects bodies whose keys differ only by case.
+                    RecordModeKey: ctx.manualRecordKey ?? "",
+                    RecordSource: ctx.recordSource ?? "click",
+                    Chunks: inputs.map((i) => ({
+                        Checksum: i.checksum,
+                        RawChunkText: i.rawText,
+                    })),
+                }),
+            });
+            if (!res.ok) {
+                console.warn(`[odwt V2] /v2/translations responded ${res.status}`);
+                return failure();
+            }
+            body = (await res.json());
+        }
+        catch {
+            return failure();
+        }
+        // Tolerate either casing on the envelope.
+        const rawResults = (body.results ??
+            body.Results ??
+            []);
+        // Build a (input-Checksum → result) map keyed by the echoed-back
+        // `Checksum` field on each result. Checksum comparisons are
+        // case-insensitive to be robust against any backend that re-serialises
+        // to a different hex casing (we send lowercase; if the backend ever
+        // uppercases it before echoing, we still match).
+        //
+        // A result with no echoed Checksum is unmatchable - the rest of this
+        // function has no safe way to attribute it to a specific input. We log
+        // and drop it. Symptoms of the backend not yet implementing the echo
+        // contract: every chunk on every page reports as a miss and writes
+        // `data-translated="false"`. This is the SAFE failure mode - the
+        // alternative (positional matching) risks rendering plausible but wrong
+        // translations into the DOM, which is strictly worse.
+        const resultByChecksum = new Map();
+        let missingEcho = 0;
+        for (const r of rawResults) {
+            const echoed = typeof r.Checksum === "string"
+                ? r.Checksum
+                : typeof r.checksum === "string"
+                    ? r.checksum
+                    : null;
+            if (echoed != null) {
+                resultByChecksum.set(echoed.toLowerCase(), r);
+            }
+            else {
+                missingEcho++;
+            }
+        }
+        if (missingEcho > 0) {
+            console.warn(`[odwt V2] /v2/translations returned ${missingEcho} result(s) with no echoed Checksum field - those translations cannot be matched to inputs and will be dropped. ` +
+                `Backend must include the input Checksum verbatim on every result; see the wire-format block in v2TranslationApi.`);
+        }
+        // Diagnostics for the silent-truncation case the request cap was meant
+        // to prevent. Loud-fail-in-dev, not crash-in-prod - we still return what
+        // we can and let the translator's fallback chain take a swing at
+        // unmatched chunks.
+        if (rawResults.length < inputs.length) {
+            console.warn(`[odwt V2] /v2/translations returned ${rawResults.length} results for ${inputs.length} input chunks - any input without a matching echoed Checksum will be treated as a miss. ` +
+                `If you see this consistently, MAX_CHUNKS_PER_REQUEST may need lowering.`);
+        }
+        return inputs.map((input) => {
+            const r = resultByChecksum.get(input.checksum.toLowerCase());
+            if (!r)
+                return { checksum: input.checksum, translatedHtml: null };
+            const translated = (r.responseHTML ?? r.ResponseHTML);
+            return {
+                checksum: input.checksum,
+                translatedHtml: typeof translated === "string" ? translated : null,
+                highlightChunk: typeof r.highlightChunk === "boolean" ? r.highlightChunk : undefined,
+                mtChunkTranslation: typeof r.mtChunkTranslation === "boolean"
+                    ? r.mtChunkTranslation
+                    : undefined,
+                chunkId: typeof r.chunkId === "string" ? r.chunkId : undefined,
+                chunkKnown: boolOrUndefined(r.ChunkKnown ?? r.chunkKnown),
+                linkedToPage: boolOrUndefined(r.LinkedToPage ?? r.linkedToPage),
+                recordedNow: boolOrUndefined(r.RecordedNow ?? r.recordedNow),
+            };
+        });
+    }
+    function boolOrUndefined(v) {
+        return typeof v === "boolean" ? v : undefined;
+    }
+    function chunkArray(arr, size) {
+        const out = [];
+        for (let i = 0; i < arr.length; i += size)
+            out.push(arr.slice(i, i + size));
+        return out;
+    }
+
+    // ===== Visibility =====
+    /** Response codes from the visibility endpoint - matches V1's enum exactly. */
+    var WidgetVisibility;
+    (function (WidgetVisibility) {
+        WidgetVisibility[WidgetVisibility["Hidden"] = 0] = "Hidden";
+        WidgetVisibility[WidgetVisibility["Visible"] = 1] = "Visible";
+        WidgetVisibility[WidgetVisibility["ShowFeedback"] = 2] = "ShowFeedback";
+        WidgetVisibility[WidgetVisibility["Failure"] = 8] = "Failure";
+        WidgetVisibility[WidgetVisibility["GenericError"] = 9] = "GenericError";
+    })(WidgetVisibility || (WidgetVisibility = {}));
+    /**
+     * The kind of CSS sigil to prefix onto a TranslationExclusion's `Selector`.
+     * Matches the backend's `JavascriptInjectionModel` enum exactly:
+     *   0 = Class (prefix with `.`)
+     *   1 = Id    (prefix with `#`)
+     * Serialised numerically by default System.Text.Json on the .NET side.
+     */
+    var ExclusionSelectorType;
+    (function (ExclusionSelectorType) {
+        ExclusionSelectorType[ExclusionSelectorType["Class"] = 0] = "Class";
+        ExclusionSelectorType[ExclusionSelectorType["Id"] = 1] = "Id";
+    })(ExclusionSelectorType || (ExclusionSelectorType = {}));
+
+    /**
+     * V1 visibility adapter. GET {apiBase}visibility?encodedPageUrl=BASE64URL.
+     * Returns a normalised VisibilityResponse - on any failure, returns a
+     * Failure result with empty UI fields rather than throwing.
+     */
+    const v1VisibilityApi = {
+        async getVisibility(ctx) {
+            return fetchVisibility(ctx, "v1");
+        },
+    };
+    async function fetchVisibility(ctx, version) {
+        const fallback = {
+            Result: WidgetVisibility.Failure,
+            TranslationServiceDisclaimer: "",
+            OverwriteEmbeddedUi: false,
+            BackgroundColour: "",
+            BarBackgroundColour: "",
+            TextOnBackgroundColour: "",
+            TextColour: "",
+            CssContent: "",
+            // V2 backend always sends this field (empty when no rules configured);
+            // default to empty on V1 / failure responses so downstream code can
+            // treat it uniformly without nil-checks.
+            TranslationExclusions: [],
+        };
+        try {
+            const url = buildEndpointUrl(ctx.apiBaseURL, "visibility", { visibility: version }) +
+                "?encodedPageUrl=" +
+                encodePageUrl(ctx.page);
+            const res = await fetch(url, {
+                method: "GET",
+                headers: { "Content-Type": "application/json" },
+            });
+            const body = (await res.json());
+            return {
+                ...fallback,
+                ...body,
+                // Re-normalise TranslationExclusions: the POC backend serialises the
+                // inner fields as camelCase (`selector` / `selectorType` / ...) even
+                // though the wire-format spec we received documents PascalCase. Spread
+                // alone would land the raw response shape and the downstream
+                // `buildSelector` would see `rule.SelectorType === undefined` for every
+                // rule, fail the enum switch, and silently disable every exclusion.
+                // Read both casings and republish a canonical PascalCase shape so the
+                // rest of the engine can treat exclusions uniformly.
+                TranslationExclusions: normaliseExclusions(body.TranslationExclusions),
+            };
+        }
+        catch (e) {
+            console.error("V2 visibility fetch failed", e);
+            return fallback;
+        }
+    }
+    /**
+     * Coerce the inner-field casing of a TranslationExclusions response into the
+     * canonical PascalCase shape `TranslationExclusion`. Tolerates either casing
+     * per field independently in case the backend mixes them, so we don't break
+     * again if only one of the four fields gets re-PascalCased in a future
+     * deploy. Items that lack both casings of Selector or SelectorType are
+     * dropped (logged on the buildExclusionSelector side once SelectorType
+     * resolves to an unsupported enum value).
+     */
+    function normaliseExclusions(raw) {
+        if (!Array.isArray(raw))
+            return [];
+        const out = [];
+        for (const e of raw) {
+            if (e == null || typeof e !== "object")
+                continue;
+            const r = e;
+            const selector = (r.Selector ?? r.selector);
+            const selectorType = (r.SelectorType ?? r.selectorType);
+            if (typeof selector !== "string")
+                continue;
+            // SelectorType may legitimately be 0 (Class). `Number()` on a non-numeric
+            // value yields NaN, which `buildSelector` will reject - we let the
+            // downstream warning surface those.
+            const selectorTypeNum = typeof selectorType === "number" ? selectorType : Number(selectorType);
+            const description = (r.Description ?? r.description);
+            const created = (r.Created ?? r.created);
+            out.push({
+                Selector: selector,
+                SelectorType: selectorTypeNum,
+                Description: typeof description === "string" ? description : undefined,
+                Created: typeof created === "string" ? created : undefined,
+            });
+        }
+        return out;
+    }
+
+    /**
+     * V2 visibility adapter. The contract is identical to V1 (per the V2
+     * backend rewrite spec - input/output parity, only the URL prefix
+     * changes). When the V2 endpoint exposes new behaviour we'll diverge here.
+     */
+    const v2VisibilityApi = {
+        async getVisibility(ctx) {
+            return fetchVisibility(ctx, "v2");
+        },
+    };
+
+    /**
+     * V1 languages adapter. GET {apiBase}languages?encodedPageUrl=BASE64URL.
+     * Returns an array of LanguageOptions sorted by English name.
+     *
+     * On failure returns an empty array - callers handle the "no supported
+     * languages" case (typically by hiding the language selector).
+     */
+    const v1LanguagesApi = {
+        async getLanguages(ctx) {
+            return fetchLanguages(ctx, "v1");
+        },
+    };
+    async function fetchLanguages(ctx, version) {
+        try {
+            const url = buildEndpointUrl(ctx.apiBaseURL, "languages", { languages: version }) +
+                "?encodedPageUrl=" +
+                encodePageUrl(ctx.page);
+            const res = await fetch(url, {
+                method: "GET",
+                headers: { "Content-Type": "application/json" },
+            });
+            const data = (await res.json());
+            if (!Array.isArray(data))
+                return [];
+            const mapped = data.map((x) => ({
+                value: String(x.languageCode ?? ""),
+                text: String(x.languageName ?? ""),
+                translated: String(x.localLanguageName ?? ""),
+                direction: String(x.direction ?? "ltr"),
+                available: true,
+                prereleaseData: x.prereleaseInfo != null
+                    ? {
+                        jobExists: x.prereleaseInfo
+                            .jobExists,
+                        keyValid: x.prereleaseInfo
+                            .keyValid,
+                    }
+                    : undefined,
+            }));
+            return mapped.sort((a, b) => a.text.localeCompare(b.text));
+        }
+        catch (e) {
+            console.error("V2 languages fetch failed", e);
+            return [];
+        }
+    }
+
+    /**
+     * V2 languages adapter. Same contract as V1 (per spec) - only the URL
+     * prefix differs.
+     */
+    const v2LanguagesApi = {
+        async getLanguages(ctx) {
+            return fetchLanguages(ctx, "v2");
+        },
+    };
+
+    /**
+     * Per-endpoint adapter selectors. Default to V2: an absent `apiVersions`
+     * (or an absent endpoint entry) means V2. "v1" is an explicit opt-in that
+     * only the parity harness uses to compare V1 and V2 responses.
+     */
+    function getTranslationApi(versions = {}) {
+        return versions.translation === "v1" ? v1TranslationApi : v2TranslationApi;
+    }
+    function getVisibilityApi(versions = {}) {
+        return versions.visibility === "v1" ? v1VisibilityApi : v2VisibilityApi;
+    }
+    function getLanguagesApi(versions = {}) {
+        return versions.languages === "v1" ? v1LanguagesApi : v2LanguagesApi;
+    }
+
+    const DEFAULT_FALLBACK_CHAIN = [
+        { name: "raw", transform: (s) => s },
+        { name: "strip-spans", transform: stripAnnotationSpans },
+        {
+            name: "strip-spans+zws",
+            transform: (s) => stripZeroWidthSpaces(stripAnnotationSpans(s)),
+        },
+    ];
+
+    /**
+     * Build the CSS selector for one exclusion rule.
+     *
+     * The backend stores `Selector` bare - no leading sigil - and a
+     * `SelectorType` enum that tells us which sigil to prefix. CSS.escape() is
+     * applied so admin-entered values with awkward characters (dots, colons,
+     * spaces, leading digits, etc.) still produce a valid single-element
+     * selector instead of accidentally parsing as a compound or descendant
+     * selector.
+     *
+     * Returns null for unknown SelectorType values - the caller should treat
+     * that as "skip this rule, log a warning" rather than throwing.
+     */
+    function buildSelector(rule) {
+        const escaped = cssEscape$2(rule.Selector);
+        switch (rule.SelectorType) {
+            case ExclusionSelectorType.Class:
+                return "." + escaped;
+            case ExclusionSelectorType.Id:
+                return "#" + escaped;
+            default:
+                return null;
+        }
+    }
+    /**
+     * Compile a list of exclusion rules into a single comma-separated CSS
+     * selector, ready to pass to `.matches()` or `.closest()`. Returns null if
+     * the list is empty/missing, or if every rule was rejected. Unparseable or
+     * unsupported rules are warned about and skipped individually - one rotten
+     * rule never disables the whole feature.
+     */
+    function buildExclusionSelector(exclusions) {
+        if (!exclusions || exclusions.length === 0)
+            return null;
+        const parts = [];
+        for (const rule of exclusions) {
+            const sel = buildSelector(rule);
+            if (sel == null) {
+                console.warn(`[odwt] Unsupported TranslationExclusion SelectorType: ${rule.SelectorType} (Selector="${rule.Selector}")`);
+                continue;
+            }
+            parts.push(sel);
+        }
+        if (parts.length === 0)
+            return null;
+        // Quick sanity-check the compound selector. If it doesn't parse - which
+        // would normally only happen if cssEscape failed to neutralise something
+        // exotic - drop back to null and warn, so a malformed rule set doesn't
+        // poison every chunk filter call on the page.
+        try {
+            document.createDocumentFragment().querySelector(parts.join(", "));
+        }
+        catch (e) {
+            console.warn(`[odwt] Compiled TranslationExclusion selector failed to parse, exclusions disabled:`, e);
+            return null;
+        }
+        return parts.join(", ");
+    }
+    /**
+     * True when the chunk should be dropped from the translator's chunk list.
+     *
+     * Spec (per client clarification): the "parent of the chunk" is the
+     * element that wraps the chunk's text content - the same element that
+     * carries `data-translation-block="true"` (Chunk.blockElement). The
+     * chunk's stored text in the database is the plain text inside that
+     * element, NOT the element's own tag. So:
+     *
+     *   - rule matches the chunk's own block element        -> drop
+     *   - rule matches any ancestor of the block element    -> drop
+     *   - rule matches only a descendant of the block elem  -> retain
+     *     (these are "within the chunk" and explicitly ignored)
+     *
+     * Examples:
+     *
+     *   <h2 class="x">heading</h2>            class "x" on block element  -> drop
+     *   <div class="x"><p>chunk</p></div>     class "x" on ancestor       -> drop
+     *   <p>text <span class="x">word</span></p>
+     *                                         class "x" on descendant     -> retain
+     *
+     * Implementation: `closest()` walks the element itself and its ancestors
+     * but stops there - it never descends - so "self-or-ancestor matches but
+     * not descendant matches" falls out of the standard semantics for free.
+     */
+    function isChunkExcluded(chunk, compoundSelector) {
+        if (!compoundSelector)
+            return false;
+        try {
+            return chunk.blockElement.closest(compoundSelector) != null;
+        }
+        catch {
+            // Should never happen - buildExclusionSelector already validates - but
+            // guard anyway so a runtime quirk doesn't crash the translator.
+            return false;
+        }
+    }
+    /**
+     * CSS.escape polyfill. Modern browsers all ship `CSS.escape` but we don't
+     * assume it's present (e.g. headless environments, older test runners).
+     * The minimal fallback handles the common pitfalls - leading digits, dots,
+     * colons, whitespace - well enough that admin-typoed values don't blow up.
+     */
+    function cssEscape$2(value) {
+        if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+            return CSS.escape(value);
+        }
+        // Fallback: escape every char that isn't [A-Za-z0-9_-]. Conservative but
+        // correct - over-escaping is fine, under-escaping is not.
+        return value.replace(/[^a-zA-Z0-9_-]/g, (ch) => "\\" + ch);
+    }
+
+    /**
+     * Live-page translator built on ChunkObserver.
+     *
+     * Behaviour matches V1's translator including the marionette / visual-review
+     * / visual-record control surfaces used by the admin portal and Chrome
+     * extension recording mode.
+     *
+     * DOM attributes set (matches V1 byte-for-byte):
+     *   - `data-translation-checksum` = SHA-512 of the source chunk text
+     *   - `data-translating` = "true" while a chunk is in flight (removed after)
+     *   - `data-translated`  = "true" once translation has been applied (or
+     *                          attempted with no result, in record/review modes)
+     *   - `data-chunk-id`    = chunkId returned by the API
+     *
+     * Visual modes:
+     *   - visualReviewMode: chunks for which no translation comes back get a
+     *     2px dashed blue border, so a human reviewer can see what's missing.
+     *   - visualRecordMode: re-translate even already-translated chunks, send
+     *     `ManualRecord: true` to the API, set `noTranslationMemory` if the
+     *     last call returned nothing (so the Chrome extension can count
+     *     unrecorded chunks).
+     */
+    class Translator {
+        root;
+        opts;
+        observer = null;
+        queue = [];
+        flushTimer = null;
+        flushing = false;
+        cache = new Map();
+        /**
+         * Last source text we sent (or decided to send) through the translation
+         * pipeline, keyed by the chunk's `blockElement`. A re-emit from the
+         * observer for the *same* element with the *same* text is deduped to a
+         * no-op (avoids re-spamming the API with retries that would produce
+         * identical results); a re-emit with *different* text passes through and
+         * gets re-attempted - which is the whole point of the mutation-aware
+         * observer (e.g. file-size suffix appearing after the initial pass).
+         *
+         * Keyed by element reference, not `data-translation-id`, because the
+         * annotator leaves some elements un-annotated and the extractor falls
+         * those back to `id = 0`. Using id-as-key would collapse every
+         * un-annotated chunk on the page into one slot - the first one through
+         * the pipeline would block the rest. `WeakMap` so detached elements
+         * don't pin GC.
+         */
+        attemptedText = new WeakMap();
+        /**
+         * Translation HTML we successfully placed in the DOM for each chunk
+         * element. After `applyTranslation` runs, the chunk's element contains
+         * this string, so a subsequent observer pass will extract
+         * `c.text === translatedTo[element]` - not because the source changed,
+         * but because we wrote a translation over it. We use this map to
+         * recognise and skip those "phantom" re-emits at enqueue time. A real
+         * source-language change (SPA re-render with new English content) won't
+         * match this map and will fall through to be re-translated.
+         *
+         * Element-keyed for the same reason as `attemptedText`.
+         */
+        translatedTo = new WeakMap();
+        stopped = false;
+        /** When false, chunks are queued but no API calls fire. Lets bootstrap
+         *  wait for visibility/languages to confirm we're allowed to translate
+         *  while chunk extraction happens in parallel. */
+        armed = true;
+        /** Compiled compound CSS selector for the per-domain TranslationExclusions
+         *  rule set. Null = no exclusions configured / not yet applied. Chunks
+         *  whose blockElement matches this selector - either on itself or on any
+         *  ancestor - are dropped before reaching the translation API: they don't
+         *  count toward chunk completeness, don't get sent to the database, don't
+         *  get re-evaluated. Descendant matches inside the chunk are explicitly
+         *  ignored. See ./exclusions.ts for the matching semantics. */
+        exclusionSelector = null;
+        /**
+         * User-input guard: text the visitor typed (or that the page echoes back
+         * from their inputs) is never sent to the translation API. Applied on every
+         * path that reaches `translateBatch`. See ./user-input.ts for the rules and
+         * the documented limits.
+         */
+        userInput;
+        // Marionette / visual-mode state - public to mirror V1's surface.
+        marionette = false;
+        visualReviewMode = false;
+        visualRecordMode = false;
+        visualRecordModeApiKey = "";
+        /** True if the LAST translation attempt returned no translation (V1 sets
+         *  this on result=8). The Chrome extension watches this to count unrecorded
+         *  chunks. Reset on every batch. */
+        noTranslationMemory = false;
+        constructor(root, opts) {
+            this.root = root;
+            this.opts = opts;
+            this.userInput = new UserInputGuard(() => this.root);
+            this.userInput.prime();
+            this.userInput.attach();
+        }
+        /** Begin observing and translating. No-op if language is "en".
+         *  If `armed: false` is passed, chunks are queued but no API calls fire
+         *  until `arm()` is called - useful when the caller wants chunk
+         *  extraction to run in parallel with visibility/language checks. */
+        start(opts = {}) {
+            if (this.opts.language === "en")
+                return;
+            if (this.observer != null)
+                return;
+            this.armed = opts.armed !== false;
+            this.observer = new ChunkObserver(this.root, {
+                onChunks: (newChunks) => this.enqueue(newChunks),
+                quietPeriodMs: this.opts.quietPeriodMs ?? 750,
+            });
+            this.observer.start();
+        }
+        /** Switch on API calls. Any chunks queued while disarmed are flushed. */
+        arm() {
+            if (this.armed)
+                return;
+            this.armed = true;
+            this.scheduleFlush();
+        }
+        /**
+         * Install per-domain exclusion rules. Chunks whose outermost block
+         * element matches any rule - either on itself or on any ancestor - are
+         * dropped from the translator's chunk list: they don't get sent to the
+         * API, don't count toward chunk completeness, and the attempt is recorded
+         * so subsequent mutation-driven re-emissions don't re-evaluate them.
+         *
+         * Matches that only land on a descendant inside the chunk are explicitly
+         * ignored per spec - see ./exclusions.ts. Bootstrap calls this with the
+         * `TranslationExclusions` array from the V2 visibility response, after
+         * visibility lands but before `arm()`. Safe to call multiple times - the
+         * last call wins. Filters the already-queued chunks immediately so
+         * chunks queued by the observer's synchronous initial pass (before
+         * visibility returned) don't slip through.
+         */
+        setExclusions(exclusions) {
+            this.exclusionSelector = buildExclusionSelector(exclusions);
+            if (!this.exclusionSelector)
+                return;
+            // Filter the existing queue. Excluded chunks are marked in the DOM and
+            // recorded in attemptedText so a later mutation-driven re-emit of the
+            // same id (if any) is suppressed at enqueue time.
+            const kept = [];
+            for (const c of this.queue) {
+                if (this.isExcluded(c)) {
+                    this.dropExcluded(c);
+                    continue;
+                }
+                kept.push(c);
+            }
+            this.queue = kept;
+        }
+        stop() {
+            this.stopped = true;
+            this.userInput.detach();
+            this.observer?.stop();
+            this.observer = null;
+            if (this.flushTimer) {
+                clearTimeout(this.flushTimer);
+                this.flushTimer = null;
+            }
+        }
+        // ---- V1-compatible control surface ----
+        /** Set/clear visual record mode. Takes effect on the next batch. */
+        setRecordMode(enabled, apiKey) {
+            this.visualRecordMode = enabled;
+            this.visualRecordModeApiKey = apiKey;
+            // Record mode wants to re-process every chunk on the page, including
+            // ones we've already translated this session. Clear translator-side
+            // dedup state AND the observer's per-id text memo so the next settle
+            // pass treats every chunk as fresh.
+            if (enabled) {
+                this.attemptedText = new WeakMap();
+                this.translatedTo = new WeakMap();
+                this.observer?.resetSeenText();
+            }
+        }
+        /**
+         * V1's marionette "control" entry point. Activates marionette mode and
+         * triggers a fresh full-page translation pass. After this returns, the
+         * `setblock` message handler can directly write innerHTML by checksum.
+         */
+        async control() {
+            this.marionette = true;
+            await this.translateAll();
+        }
+        /**
+         * Full-page translate. Used by the marionette / visual-review pathways
+         * that want a one-shot translate rather than the streaming observer flow.
+         */
+        async translateAll() {
+            new Annotator().annotate(this.root);
+            const chunks = extractChunks(this.root);
+            if (chunks.length === 0)
+                return;
+            await this.translateBatch(chunks);
+        }
+        /**
+         * V1's `checkTranslationOnClick`. Used by Chrome extension record mode -
+         * the user clicks an element and we extract+translate the chunks under
+         * it (with ManualRecord=true). Sets `noTranslationMemory` if any chunk
+         * came back empty.
+         */
+        async checkTranslationOnClick(node) {
+            new Annotator().annotate(node);
+            const chunks = extractChunks(node);
+            if (chunks.length === 0) {
+                this.noTranslationMemory = true;
+                return;
+            }
+            await this.translateBatch(chunks);
+        }
+        // ---- Streaming pipeline ----
+        enqueue(chunks) {
+            const userValues = this.userInput.snapshot();
+            for (const c of chunks) {
+                // User-input guard first: anything the visitor typed, or the page echoes
+                // back from their inputs, never leaves the page - not even in record mode.
+                if (this.userInput.isUserEntered(c.text, c.blockElement, userValues)) {
+                    this.dropUserInput(c);
+                    continue;
+                }
+                // Exclusion check next - takes precedence over every other state,
+                // including visualRecordMode. An excluded chunk is invisible to the
+                // translation pipeline.
+                if (this.isExcluded(c)) {
+                    this.dropExcluded(c);
+                    continue;
+                }
+                if (!this.visualRecordMode) {
+                    // Observer re-emitted because the DOM now shows the translation we
+                    // placed (innerHTML === translatedTo[element]); the source didn't
+                    // actually change.
+                    if (this.translatedTo.get(c.blockElement) === c.text)
+                        continue;
+                    // Same (element, text) we've already sent through the pipeline
+                    // this session - retrying would produce an identical API result.
+                    // This is the dedup that turns observer paranoia retries into
+                    // free no-ops.
+                    if (this.attemptedText.get(c.blockElement) === c.text)
+                        continue;
+                    // Externally marked as translated (marionette setblock, server-side
+                    // pre-translation, etc.) and the maps above didn't claim it -
+                    // record it as attempted so a later genuine text change still
+                    // passes through, but don't re-attempt now.
+                    if (c.blockElement.getAttribute("data-translated") === "true") {
+                        this.attemptedText.set(c.blockElement, c.text);
+                        continue;
+                    }
+                }
+                // Supersede any older queued entry for this element - the new c.text
+                // is the latest source the observer has seen, so the previously
+                // queued (now stale) text shouldn't be sent. We match on element
+                // reference rather than `id` because un-annotated elements all fall
+                // back to `id = 0`; id-based matching would collapse distinct
+                // elements into a single queue slot and drop all but the last.
+                const existingIdx = this.queue.findIndex((q) => q.blockElement === c.blockElement);
+                if (existingIdx >= 0)
+                    this.queue.splice(existingIdx, 1);
+                // Stamp so quick observer re-emits during the same flush window
+                // (multiple mutations inside one quiet period) dedupe correctly.
+                this.attemptedText.set(c.blockElement, c.text);
+                this.queue.push(c);
+            }
+            this.scheduleFlush();
+        }
+        isExcluded(chunk) {
+            return isChunkExcluded(chunk, this.exclusionSelector);
+        }
+        /**
+         * Drop an excluded chunk from the translation pipeline and mark it in the
+         * DOM. Called from both `setExclusions` (filtering the pre-arm queue) and
+         * `enqueue` (filtering live observer emits) so the marker is applied
+         * uniformly regardless of which path drops the chunk.
+         *
+         * The `data-chunk-excluded-from-translation` attribute is set on the
+         * chunk's outermost block element - the same element that carries
+         * `data-translation-block` / `data-translation-checksum` / `data-translated`
+         * for translated chunks. Power users / debuggers inspecting why a chunk
+         * is still in the source language can see this attribute and know the
+         * cause is a per-domain exclusion rule, not a translation failure.
+         *
+         * Empty-string value (presence-only attribute) matches the existing
+         * `data-notranslate` convention in the widget.
+         *
+         * `attemptedText` is also stamped so a mutation-driven re-emit of the
+         * same (element, text) gets dropped at the `enqueue` branch above
+         * without redoing the closest() walk.
+         */
+        dropExcluded(chunk) {
+            try {
+                chunk.blockElement.setAttribute("data-chunk-excluded-from-translation", "");
+            }
+            catch {
+                /* element detached - ignore */
+            }
+            this.attemptedText.set(chunk.blockElement, chunk.text);
+        }
+        /**
+         * Drop a chunk that carries user-entered text. Marked in the DOM so the
+         * reason is inspectable; stamped in attemptedText so the observer's
+         * re-emits of the same text are free no-ops. A later change of the text
+         * (e.g. the user clears the field and the label returns) passes through.
+         */
+        dropUserInput(chunk) {
+            try {
+                chunk.blockElement.setAttribute("data-odwt-user-input", "");
+            }
+            catch {
+                /* element detached - ignore */
+            }
+            this.attemptedText.set(chunk.blockElement, chunk.text);
+        }
+        scheduleFlush() {
+            if (this.flushTimer || this.flushing || this.stopped)
+                return;
+            if (!this.armed)
+                return;
+            const debounce = this.opts.batchDebounceMs ?? 50;
+            this.flushTimer = setTimeout(() => {
+                this.flushTimer = null;
+                void this.flush();
+            }, debounce);
+        }
+        async flush() {
+            if (this.flushing || this.queue.length === 0)
+                return;
+            this.flushing = true;
+            try {
+                const batchSize = this.opts.batchSize ?? 50;
+                const batch = this.queue.splice(0, batchSize);
+                await this.translateBatch(batch);
+            }
+            finally {
+                this.flushing = false;
+                if (this.queue.length > 0)
+                    this.scheduleFlush();
+            }
+        }
+        async translateBatch(batch) {
+            // translateAll / checkTranslationOnClick bypass enqueue(), so the user-input
+            // guard is applied here as well.
+            const userValues = this.userInput.snapshot();
+            batch = batch.filter((c) => {
+                if (this.userInput.isUserEntered(c.text, c.blockElement, userValues)) {
+                    this.dropUserInput(c);
+                    return false;
+                }
+                return true;
+            });
+            if (batch.length === 0)
+                return;
+            // Record what we're about to attempt. `enqueue` already does this for
+            // observer-driven flows, but `translateAll` / `checkTranslationOnClick`
+            // call `translateBatch` directly (bypassing `enqueue`), so we also
+            // stamp here for parity.
+            for (const c of batch)
+                this.attemptedText.set(c.blockElement, c.text);
+            const byChecksum = new Map();
+            for (const chunk of batch) {
+                const cs = await checksum(chunk.text);
+                try {
+                    chunk.blockElement.setAttribute("data-translation-checksum", cs);
+                    chunk.blockElement.setAttribute("data-translating", "true");
+                }
+                catch {
+                    /* element gone - ignore */
+                }
+                // Cache hit: apply immediately, no API call.
+                const cached = this.cache.get(cs);
+                if (cached != null) {
+                    this.applyTranslation(chunk, cached, undefined);
+                    continue;
+                }
+                let entry = byChecksum.get(cs);
+                if (!entry) {
+                    entry = { rawText: chunk.text, chunks: [] };
+                    byChecksum.set(cs, entry);
+                }
+                entry.chunks.push(chunk);
+            }
+            if (byChecksum.size === 0) {
+                this.clearTranslating(batch);
+                return;
+            }
+            // V1 parity (translation-js/src/translator.ts:351-358): when the target
+            // language is "en" we never call the translation API - the response
+            // would be a no-op visually anyway, and skipping the call prevents a
+            // stray `control` message in marionette mode from issuing source-language
+            // API requests for the editor's source-preview iframe. Checksums have
+            // already been stamped above, so any subsequent `setblock` message can
+            // still match. Record-mode is the documented exception (V1 allows "en"
+            // + record so the recorder can capture source chunks).
+            if (this.opts.language === "en" && !this.visualRecordMode) {
+                this.clearTranslating(batch);
+                return;
+            }
+            const ctx = {
+                apiBaseURL: this.opts.apiBaseURL,
+                page: this.opts.page,
+                language: this.opts.language,
+                prereleaseKey: this.opts.prereleaseKey,
+                manualRecord: this.visualRecordMode,
+                manualRecordKey: this.visualRecordModeApiKey,
+            };
+            const api = getTranslationApi(this.opts.apiVersions);
+            const fallbackChain = this.opts.fallbackChain ?? DEFAULT_FALLBACK_CHAIN;
+            let translated = 0;
+            let pending = [];
+            for (const [cs, entry] of byChecksum)
+                pending.push({ originalChecksum: cs, entry });
+            const lastTransformed = new Map();
+            for (const step of fallbackChain) {
+                if (pending.length === 0)
+                    break;
+                const stepInputs = [];
+                const stepEntries = [];
+                for (const p of pending) {
+                    const transformed = step.transform(p.entry.rawText);
+                    const last = lastTransformed.get(p.originalChecksum);
+                    if (last != null && last === transformed)
+                        continue;
+                    lastTransformed.set(p.originalChecksum, transformed);
+                    const transformedChecksum = await checksum(transformed);
+                    stepInputs.push({
+                        checksum: transformedChecksum,
+                        rawText: transformed,
+                    });
+                    stepEntries.push(p);
+                }
+                if (stepInputs.length === 0)
+                    continue;
+                const results = await api.translateBatch(stepInputs, ctx);
+                const stillPending = [];
+                for (let i = 0; i < stepEntries.length; i++) {
+                    const result = results[i];
+                    const { originalChecksum, entry } = stepEntries[i];
+                    if (result.translatedHtml != null) {
+                        this.cache.set(originalChecksum, result.translatedHtml);
+                        for (const chunk of entry.chunks) {
+                            this.applyTranslation(chunk, result.translatedHtml, result.chunkId);
+                        }
+                        translated += entry.chunks.length;
+                    }
+                    else {
+                        stillPending.push({ originalChecksum, entry });
+                    }
+                }
+                pending = stillPending;
+            }
+            // Anything still pending is a real miss. Mark per V1 conventions and
+            // optionally show the visual-review border. Mirrors the detached-block
+            // fallback in `applyTranslation` so a failed translation lands on the
+            // visible element even when our held ref is in an off-screen subtree.
+            let failed = 0;
+            for (const p of pending) {
+                for (const chunk of p.entry.chunks) {
+                    failed++;
+                    this.markFailed(chunk);
+                }
+            }
+            this.noTranslationMemory = failed > 0;
+            this.clearTranslating(batch);
+            this.opts.onBatchApplied?.({ translated, failed });
+        }
+        clearTranslating(chunks) {
+            for (const c of chunks) {
+                try {
+                    c.blockElement.removeAttribute("data-translating");
+                }
+                catch {
+                    /* gone */
+                }
+            }
+        }
+        applyTranslation(chunk, translatedHtml, chunkId) {
+            const apply = () => {
+                // Primary path: the elements we extracted from are still attached -
+                // mutate them directly. This is the common case.
+                if (chunk.blockElement.isConnected) {
+                    this.writeTranslation(chunk.element, chunk.blockElement, translatedHtml, chunkId);
+                    return;
+                }
+                // Fallback: our held references are detached from the document.
+                //
+                // Symptom in the wild: page DOM shows the block element with
+                // `data-translation-checksum` set (so translateBatch ran for it) but
+                // `data-translated` absent (so neither the success nor the failure
+                // path's final attribute-set landed). Causes we've seen:
+                //   - Custom-element frameworks (ha-wysiwyg / ha-text in this repo)
+                //     that maintain off-screen render targets - the chunker extracted
+                //     a shadow copy, the visible copy is a different node.
+                //   - Some other framework swapping out a subtree between extract
+                //     and apply.
+                //
+                // The recovery: look up live elements that carry the same
+                // `data-translation-checksum` we stamped on the detached blockElement
+                // at the start of translateBatch, and apply the translation to those.
+                // Checksum is the content fingerprint - matches on it are guaranteed
+                // to want the same translation - so applying to all live matches is
+                // safe even if there's more than one (e.g. duplicate visible nodes
+                // with the same source text). We treat each live match as both
+                // `element` (target for innerHTML) and `blockElement` (target for
+                // attribute markers): without re-running the extractor's Path A/B/C
+                // walk-down on the live subtree, the block element is the only
+                // mutation target we can be sure is correct.
+                const stamped = chunk.blockElement.getAttribute("data-translation-checksum");
+                if (!stamped)
+                    return;
+                const liveMatches = document.querySelectorAll(`[data-translation-checksum="${cssEscape$1(stamped)}"]`);
+                for (const liveEl of Array.from(liveMatches)) {
+                    if (!liveEl.isConnected)
+                        continue;
+                    if (liveEl === chunk.blockElement)
+                        continue;
+                    this.writeTranslation(liveEl, liveEl, translatedHtml, chunkId);
+                }
+            };
+            if (this.observer)
+                this.observer.pauseDuring(apply);
+            else
+                apply();
+        }
+        /**
+         * Mark a chunk's block element as having no available translation. Same
+         * detached-fallback strategy as `applyTranslation`: try the held
+         * reference first, and if it's no longer in the document, find live
+         * elements that carry the same `data-translation-checksum` we stamped
+         * at the start of translateBatch and mark those instead. Keeps the
+         * `data-translated="false"` signal landing on the actually-visible
+         * element so the visual-review border and any debugging tooling can
+         * see it.
+         */
+        markFailed(chunk) {
+            const mark = (el) => {
+                try {
+                    el.setAttribute("data-translated", "false");
+                    if (this.visualReviewMode && el instanceof HTMLElement) {
+                        el.style.border = "2px dashed blue";
+                    }
+                }
+                catch {
+                    /* element detached - silently swallowed */
+                }
+            };
+            if (chunk.blockElement.isConnected) {
+                mark(chunk.blockElement);
+                return;
+            }
+            const stamped = chunk.blockElement.getAttribute("data-translation-checksum");
+            if (!stamped)
+                return;
+            const liveMatches = document.querySelectorAll(`[data-translation-checksum="${cssEscape$1(stamped)}"]`);
+            for (const liveEl of Array.from(liveMatches)) {
+                if (!liveEl.isConnected)
+                    continue;
+                if (liveEl === chunk.blockElement)
+                    continue;
+                mark(liveEl);
+            }
+        }
+        /**
+         * Single-element mutation step shared by the primary and detached-fallback
+         * paths of `applyTranslation`. Both paths need to: replace innerHTML,
+         * flip the `data-translated` marker, remove `data-translating`, stamp
+         * `data-chunk-id`, and record the placed translation in `translatedTo`
+         * keyed by whichever block element actually received the mutation.
+         *
+         * The try/catch matches the original `applyTranslation` semantics - any
+         * exception is swallowed (e.g. an Angular component throwing inside an
+         * innerHTML-setter side-effect). That's the same risk profile as the
+         * original code; it's not new failure-hiding introduced by the fallback.
+         */
+        writeTranslation(elementForInnerHtml, blockElementForAttrs, translatedHtml, chunkId) {
+            try {
+                // Skip the innerHTML write when the DOM already shows the
+                // translation (idempotent re-apply, e.g. the fallback path
+                // re-applying to a live element we previously translated). Cheap
+                // string-equality check vs. the cost of an unnecessary innerHTML
+                // parse + reflow.
+                if (elementForInnerHtml.innerHTML !== translatedHtml) {
+                    elementForInnerHtml.innerHTML = translatedHtml;
+                }
+                blockElementForAttrs.setAttribute("data-translated", "true");
+                blockElementForAttrs.removeAttribute("data-translating");
+                if (chunkId) {
+                    blockElementForAttrs.setAttribute("data-chunk-id", chunkId);
+                }
+                // Record what now lives in the DOM. Next observer pass will extract
+                // c.text matching what we wrote and enqueue's translatedTo check
+                // dedupes it to a no-op instead of looping back through the
+                // translator.
+                this.translatedTo.set(blockElementForAttrs, translatedHtml);
+            }
+            catch {
+                /* gone */
+            }
+        }
+    }
+    /**
+     * Minimal CSS attribute-selector value escaper. Backslash-escapes the
+     * characters that would otherwise terminate the attribute string or break
+     * the selector syntax. We only feed SHA-512 hex checksums through here, so
+     * in practice nothing needs escaping - this is a defence-in-depth wrapper
+     * in case the checksum field ever carries other content.
+     */
+    function cssEscape$1(value) {
+        return value.replace(/["\\]/g, "\\$&");
+    }
+
+    /**
+     * The V2 startup sequence, optimised for time-to-first-translation:
+     *
+     *   1. Fire visibility + languages requests in PARALLEL (instead of V1's
+     *      sequential setDisplay → setLanguageDropdown).
+     *   2. Construct the Translator immediately - it starts the ChunkObserver
+     *      which begins extracting chunks while the visibility request is in
+     *      flight. By the time visibility returns, chunks are already queued
+     *      and a batch send kicks off.
+     *   3. If visibility says hidden OR language is unsupported, stop the
+     *      translator before it sends any API requests.
+     *
+     * For a German user on a published page, this means translation API calls
+     * begin within ~750ms of script load (the ChunkObserver quiet period),
+     * vs V1's ~5s+ (visibility, then languages, then chunking, then translate).
+     */
+    async function bootstrap(opts) {
+        const root = opts.root ?? document.body;
+        const page = cleanPageUrl(opts.page ?? window.location.href);
+        const versions = opts.config.apiVersions;
+        const ctx = { apiBaseURL: opts.config.apiBaseURL, page };
+        // Fire visibility, languages, AND start the chunk observer in parallel.
+        // The translator begins extracting chunks immediately. If visibility
+        // ultimately says hidden, we tear it down before sending any API calls.
+        const visibilityP = getVisibilityApi(versions).getVisibility(ctx);
+        const languagesP = getLanguagesApi(versions).getLanguages(ctx);
+        const translator = new Translator(root, {
+            apiBaseURL: opts.config.apiBaseURL,
+            language: opts.language,
+            page,
+            apiVersions: versions,
+            prereleaseKey: opts.prereleaseKey,
+        });
+        // Start observing immediately but disarmed - chunks are extracted in
+        // parallel with visibility/language fetches, but no API calls fire until
+        // we confirm we're allowed to translate. Avoids the race where the API
+        // calls go out before we know we shouldn't translate.
+        if (opts.language !== "en")
+            translator.start({ armed: false });
+        const [visibility, languages] = await Promise.all([visibilityP, languagesP]);
+        opts.onVisibility?.(visibility);
+        opts.onLanguages?.(languages);
+        const visible = visibility.Result === WidgetVisibility.Visible ||
+            visibility.Result === WidgetVisibility.ShowFeedback;
+        const langSupported = opts.language === "en" || languages.some((l) => l.value === opts.language);
+        if (!visible || !langSupported) {
+            translator.stop();
+            opts.onComplete?.({ translator: null });
+            return { translator: null, visibility };
+        }
+        // Install per-domain exclusion rules BEFORE arming. setExclusions filters
+        // the queue from the observer's synchronous initial extraction pass and
+        // makes future enqueues drop excluded chunks too. Spec: a chunk is
+        // dropped iff its block element - or any ancestor of it - matches a rule;
+        // descendant-only matches are ignored. See ./exclusions.ts for details.
+        translator.setExclusions(visibility.TranslationExclusions);
+        // Cleared to translate - flush whatever chunks are already queued and
+        // begin processing future ones.
+        translator.arm();
+        opts.onTranslator?.(translator);
+        opts.onComplete?.({ translator });
+        return { translator, visibility };
+    }
+
+    /** IDs the embedded HA widget exposes. Mirrors V1. */
+    const ID_CONTAINER = "onlinetranslation-container";
+    const ID_DROPDOWN = "onlinetranslation-dropdown";
+    const ID_DROPDOWN_BG = "onlinetranslation-dropdown-background";
+    const ID_LABEL = "onlinetranslation-label";
+    /** Show or hide the embedded language selector. No-op if container missing. */
+    function setWidgetVisibility(visible) {
+        const c = document.getElementById(ID_CONTAINER);
+        if (!c)
+            return;
+        c.style.setProperty("display", visible ? "table" : "none", "important");
+    }
+    /**
+     * Populate the existing #onlinetranslation-dropdown with the API languages.
+     * Wires onChange to set the cookie + reload, matching V1 behaviour.
+     *
+     * If the user-selected language is missing from the available set we add an
+     * "(unavailable)" entry, matching V1.
+     */
+    function populateLanguageSelector(languages, selected, onLanguageSet) {
+        const dropdown = document.getElementById(ID_DROPDOWN);
+        if (!dropdown)
+            return "error";
+        // Remove any previous Translated/Unavailable groups, keeping host-page
+        // "Original" if present.
+        const groups = Array.from(dropdown.getElementsByTagName("optgroup"));
+        for (const g of groups) {
+            if (g.label !== "Original")
+                g.remove();
+        }
+        // Selected language not available → unavailable group.
+        let langWasUnavailable = false;
+        if (selected !== "en" &&
+            languages.find((l) => l.value === selected) == null) {
+            const unavailable = document.createElement("optgroup");
+            unavailable.label = "Unavailable";
+            const opt = document.createElement("option");
+            opt.text = `(${selected}) - Unavailable`;
+            opt.value = selected;
+            opt.disabled = true;
+            unavailable.appendChild(opt);
+            dropdown.appendChild(unavailable);
+            langWasUnavailable = true;
+        }
+        if (languages.length > 0) {
+            const translated = document.createElement("optgroup");
+            translated.label = "Translated";
+            let matchedIdx = -1;
+            let matchedDir;
+            for (let i = 0; i < languages.length; i++) {
+                const l = languages[i];
+                const opt = document.createElement("option");
+                opt.text = `${l.translated} (${l.text})`;
+                opt.value = l.value;
+                translated.appendChild(opt);
+                if (opt.value === selected) {
+                    matchedIdx = i;
+                    matchedDir = l.direction;
+                }
+            }
+            // Attach the optgroup BEFORE assigning selectedIndex - setting selectedIndex
+            // on a still-off-DOM optgroup is a silent no-op (the dropdown can't see
+            // options that aren't its descendants yet), which is why the selector used
+            // to display English even when the cookie/translation were correct on
+            // page-to-page navigation.
+            dropdown.appendChild(translated);
+            if (matchedIdx >= 0) {
+                // +1 for the leading "Original" (English) option. langWasUnavailable
+                // can't be true here because we only matchedIdx for a language that IS
+                // in the available set.
+                dropdown.selectedIndex = matchedIdx + 1;
+                document.documentElement.dir = matchedDir === "rtl" ? "rtl" : "ltr";
+            }
+        }
+        if (selected === "en" || selected === "") {
+            dropdown.selectedIndex = 0;
+        }
+        if (selected)
+            document.documentElement.lang = selected;
+        // onChange: index 0 = English. Adjust by -2 if there's an Unavailable group.
+        dropdown.onchange = () => {
+            if (dropdown.selectedIndex === 0) {
+                onLanguageSet("en");
+                return;
+            }
+            const idx = langWasUnavailable
+                ? dropdown.selectedIndex - 2
+                : dropdown.selectedIndex - 1;
+            const choice = languages[idx];
+            if (choice)
+                onLanguageSet(choice.value);
+        };
+        if (selected !== "en" &&
+            selected !== "" &&
+            !languages.some((l) => l.value === selected)) {
+            return "error";
+        }
+        return "ok";
+    }
+    /**
+     * Apply per-domain colour/CSS overrides to the embedded widget. Source
+     * fields come straight from the visibility API response. No-op for any
+     * field the host page doesn't expose.
+     */
+    function applyDomainStyling(vis) {
+        const ddBg = document.getElementById(ID_DROPDOWN_BG);
+        const dd = document.getElementById(ID_DROPDOWN);
+        const container = document.getElementById(ID_CONTAINER);
+        const label = document.getElementById(ID_LABEL);
+        if (vis.BackgroundColour && ddBg)
+            ddBg.style.backgroundColor = vis.BackgroundColour;
+        if (vis.TextOnBackgroundColour && dd)
+            dd.style.color = vis.TextOnBackgroundColour;
+        if (vis.BarBackgroundColour && container)
+            container.style.backgroundColor = vis.BarBackgroundColour;
+        if (vis.TextColour && label)
+            label.style.color = vis.TextColour;
+        // Mirror SVG fills with the label colour, matching V1.
+        const labelSvg = document.getElementById("onlinetranslation-label-svg");
+        const discSvg = document.getElementById("onlinetranslation-disclaimer-svg");
+        if (label && labelSvg)
+            labelSvg.style.fill = label.style.color;
+        if (dd && discSvg)
+            discSvg.style.fill = dd.style.color;
+        if (vis.CssContent) {
+            const style = document.createElement("style");
+            style.textContent = vis.CssContent;
+            document.head.appendChild(style);
+        }
+    }
+
+    /*! @license DOMPurify 3.3.1 | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/3.3.1/LICENSE */
+
+    const {
+      entries,
+      setPrototypeOf,
+      isFrozen,
+      getPrototypeOf,
+      getOwnPropertyDescriptor
+    } = Object;
+    let {
+      freeze,
+      seal,
+      create
+    } = Object; // eslint-disable-line import/no-mutable-exports
+    let {
+      apply,
+      construct
+    } = typeof Reflect !== 'undefined' && Reflect;
+    if (!freeze) {
+      freeze = function freeze(x) {
+        return x;
+      };
+    }
+    if (!seal) {
+      seal = function seal(x) {
+        return x;
+      };
+    }
+    if (!apply) {
+      apply = function apply(func, thisArg) {
+        for (var _len = arguments.length, args = new Array(_len > 2 ? _len - 2 : 0), _key = 2; _key < _len; _key++) {
+          args[_key - 2] = arguments[_key];
+        }
+        return func.apply(thisArg, args);
+      };
+    }
+    if (!construct) {
+      construct = function construct(Func) {
+        for (var _len2 = arguments.length, args = new Array(_len2 > 1 ? _len2 - 1 : 0), _key2 = 1; _key2 < _len2; _key2++) {
+          args[_key2 - 1] = arguments[_key2];
+        }
+        return new Func(...args);
+      };
+    }
+    const arrayForEach = unapply(Array.prototype.forEach);
+    const arrayLastIndexOf = unapply(Array.prototype.lastIndexOf);
+    const arrayPop = unapply(Array.prototype.pop);
+    const arrayPush = unapply(Array.prototype.push);
+    const arraySplice = unapply(Array.prototype.splice);
+    const stringToLowerCase = unapply(String.prototype.toLowerCase);
+    const stringToString = unapply(String.prototype.toString);
+    const stringMatch = unapply(String.prototype.match);
+    const stringReplace = unapply(String.prototype.replace);
+    const stringIndexOf = unapply(String.prototype.indexOf);
+    const stringTrim = unapply(String.prototype.trim);
+    const objectHasOwnProperty = unapply(Object.prototype.hasOwnProperty);
+    const regExpTest = unapply(RegExp.prototype.test);
+    const typeErrorCreate = unconstruct(TypeError);
+    /**
+     * Creates a new function that calls the given function with a specified thisArg and arguments.
+     *
+     * @param func - The function to be wrapped and called.
+     * @returns A new function that calls the given function with a specified thisArg and arguments.
+     */
+    function unapply(func) {
+      return function (thisArg) {
+        if (thisArg instanceof RegExp) {
+          thisArg.lastIndex = 0;
+        }
+        for (var _len3 = arguments.length, args = new Array(_len3 > 1 ? _len3 - 1 : 0), _key3 = 1; _key3 < _len3; _key3++) {
+          args[_key3 - 1] = arguments[_key3];
+        }
+        return apply(func, thisArg, args);
+      };
+    }
+    /**
+     * Creates a new function that constructs an instance of the given constructor function with the provided arguments.
+     *
+     * @param func - The constructor function to be wrapped and called.
+     * @returns A new function that constructs an instance of the given constructor function with the provided arguments.
+     */
+    function unconstruct(Func) {
+      return function () {
+        for (var _len4 = arguments.length, args = new Array(_len4), _key4 = 0; _key4 < _len4; _key4++) {
+          args[_key4] = arguments[_key4];
+        }
+        return construct(Func, args);
+      };
+    }
+    /**
+     * Add properties to a lookup table
+     *
+     * @param set - The set to which elements will be added.
+     * @param array - The array containing elements to be added to the set.
+     * @param transformCaseFunc - An optional function to transform the case of each element before adding to the set.
+     * @returns The modified set with added elements.
+     */
+    function addToSet(set, array) {
+      let transformCaseFunc = arguments.length > 2 && arguments[2] !== undefined ? arguments[2] : stringToLowerCase;
+      if (setPrototypeOf) {
+        // Make 'in' and truthy checks like Boolean(set.constructor)
+        // independent of any properties defined on Object.prototype.
+        // Prevent prototype setters from intercepting set as a this value.
+        setPrototypeOf(set, null);
+      }
+      let l = array.length;
+      while (l--) {
+        let element = array[l];
+        if (typeof element === 'string') {
+          const lcElement = transformCaseFunc(element);
+          if (lcElement !== element) {
+            // Config presets (e.g. tags.js, attrs.js) are immutable.
+            if (!isFrozen(array)) {
+              array[l] = lcElement;
+            }
+            element = lcElement;
+          }
+        }
+        set[element] = true;
+      }
+      return set;
+    }
+    /**
+     * Clean up an array to harden against CSPP
+     *
+     * @param array - The array to be cleaned.
+     * @returns The cleaned version of the array
+     */
+    function cleanArray(array) {
+      for (let index = 0; index < array.length; index++) {
+        const isPropertyExist = objectHasOwnProperty(array, index);
+        if (!isPropertyExist) {
+          array[index] = null;
+        }
+      }
+      return array;
+    }
+    /**
+     * Shallow clone an object
+     *
+     * @param object - The object to be cloned.
+     * @returns A new object that copies the original.
+     */
+    function clone(object) {
+      const newObject = create(null);
+      for (const [property, value] of entries(object)) {
+        const isPropertyExist = objectHasOwnProperty(object, property);
+        if (isPropertyExist) {
+          if (Array.isArray(value)) {
+            newObject[property] = cleanArray(value);
+          } else if (value && typeof value === 'object' && value.constructor === Object) {
+            newObject[property] = clone(value);
+          } else {
+            newObject[property] = value;
+          }
+        }
+      }
+      return newObject;
+    }
+    /**
+     * This method automatically checks if the prop is function or getter and behaves accordingly.
+     *
+     * @param object - The object to look up the getter function in its prototype chain.
+     * @param prop - The property name for which to find the getter function.
+     * @returns The getter function found in the prototype chain or a fallback function.
+     */
+    function lookupGetter(object, prop) {
+      while (object !== null) {
+        const desc = getOwnPropertyDescriptor(object, prop);
+        if (desc) {
+          if (desc.get) {
+            return unapply(desc.get);
+          }
+          if (typeof desc.value === 'function') {
+            return unapply(desc.value);
+          }
+        }
+        object = getPrototypeOf(object);
+      }
+      function fallbackValue() {
+        return null;
+      }
+      return fallbackValue;
+    }
+
+    const html$1 = freeze(['a', 'abbr', 'acronym', 'address', 'area', 'article', 'aside', 'audio', 'b', 'bdi', 'bdo', 'big', 'blink', 'blockquote', 'body', 'br', 'button', 'canvas', 'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'content', 'data', 'datalist', 'dd', 'decorator', 'del', 'details', 'dfn', 'dialog', 'dir', 'div', 'dl', 'dt', 'element', 'em', 'fieldset', 'figcaption', 'figure', 'font', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr', 'html', 'i', 'img', 'input', 'ins', 'kbd', 'label', 'legend', 'li', 'main', 'map', 'mark', 'marquee', 'menu', 'menuitem', 'meter', 'nav', 'nobr', 'ol', 'optgroup', 'option', 'output', 'p', 'picture', 'pre', 'progress', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'search', 'section', 'select', 'shadow', 'slot', 'small', 'source', 'spacer', 'span', 'strike', 'strong', 'style', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'time', 'tr', 'track', 'tt', 'u', 'ul', 'var', 'video', 'wbr']);
+    const svg$1 = freeze(['svg', 'a', 'altglyph', 'altglyphdef', 'altglyphitem', 'animatecolor', 'animatemotion', 'animatetransform', 'circle', 'clippath', 'defs', 'desc', 'ellipse', 'enterkeyhint', 'exportparts', 'filter', 'font', 'g', 'glyph', 'glyphref', 'hkern', 'image', 'inputmode', 'line', 'lineargradient', 'marker', 'mask', 'metadata', 'mpath', 'part', 'path', 'pattern', 'polygon', 'polyline', 'radialgradient', 'rect', 'stop', 'style', 'switch', 'symbol', 'text', 'textpath', 'title', 'tref', 'tspan', 'view', 'vkern']);
+    const svgFilters = freeze(['feBlend', 'feColorMatrix', 'feComponentTransfer', 'feComposite', 'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap', 'feDistantLight', 'feDropShadow', 'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR', 'feGaussianBlur', 'feImage', 'feMerge', 'feMergeNode', 'feMorphology', 'feOffset', 'fePointLight', 'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence']);
+    // List of SVG elements that are disallowed by default.
+    // We still need to know them so that we can do namespace
+    // checks properly in case one wants to add them to
+    // allow-list.
+    const svgDisallowed = freeze(['animate', 'color-profile', 'cursor', 'discard', 'font-face', 'font-face-format', 'font-face-name', 'font-face-src', 'font-face-uri', 'foreignobject', 'hatch', 'hatchpath', 'mesh', 'meshgradient', 'meshpatch', 'meshrow', 'missing-glyph', 'script', 'set', 'solidcolor', 'unknown', 'use']);
+    const mathMl$1 = freeze(['math', 'menclose', 'merror', 'mfenced', 'mfrac', 'mglyph', 'mi', 'mlabeledtr', 'mmultiscripts', 'mn', 'mo', 'mover', 'mpadded', 'mphantom', 'mroot', 'mrow', 'ms', 'mspace', 'msqrt', 'mstyle', 'msub', 'msup', 'msubsup', 'mtable', 'mtd', 'mtext', 'mtr', 'munder', 'munderover', 'mprescripts']);
+    // Similarly to SVG, we want to know all MathML elements,
+    // even those that we disallow by default.
+    const mathMlDisallowed = freeze(['maction', 'maligngroup', 'malignmark', 'mlongdiv', 'mscarries', 'mscarry', 'msgroup', 'mstack', 'msline', 'msrow', 'semantics', 'annotation', 'annotation-xml', 'mprescripts', 'none']);
+    const text = freeze(['#text']);
+
+    const html = freeze(['accept', 'action', 'align', 'alt', 'autocapitalize', 'autocomplete', 'autopictureinpicture', 'autoplay', 'background', 'bgcolor', 'border', 'capture', 'cellpadding', 'cellspacing', 'checked', 'cite', 'class', 'clear', 'color', 'cols', 'colspan', 'controls', 'controlslist', 'coords', 'crossorigin', 'datetime', 'decoding', 'default', 'dir', 'disabled', 'disablepictureinpicture', 'disableremoteplayback', 'download', 'draggable', 'enctype', 'enterkeyhint', 'exportparts', 'face', 'for', 'headers', 'height', 'hidden', 'high', 'href', 'hreflang', 'id', 'inert', 'inputmode', 'integrity', 'ismap', 'kind', 'label', 'lang', 'list', 'loading', 'loop', 'low', 'max', 'maxlength', 'media', 'method', 'min', 'minlength', 'multiple', 'muted', 'name', 'nonce', 'noshade', 'novalidate', 'nowrap', 'open', 'optimum', 'part', 'pattern', 'placeholder', 'playsinline', 'popover', 'popovertarget', 'popovertargetaction', 'poster', 'preload', 'pubdate', 'radiogroup', 'readonly', 'rel', 'required', 'rev', 'reversed', 'role', 'rows', 'rowspan', 'spellcheck', 'scope', 'selected', 'shape', 'size', 'sizes', 'slot', 'span', 'srclang', 'start', 'src', 'srcset', 'step', 'style', 'summary', 'tabindex', 'title', 'translate', 'type', 'usemap', 'valign', 'value', 'width', 'wrap', 'xmlns', 'slot']);
+    const svg = freeze(['accent-height', 'accumulate', 'additive', 'alignment-baseline', 'amplitude', 'ascent', 'attributename', 'attributetype', 'azimuth', 'basefrequency', 'baseline-shift', 'begin', 'bias', 'by', 'class', 'clip', 'clippathunits', 'clip-path', 'clip-rule', 'color', 'color-interpolation', 'color-interpolation-filters', 'color-profile', 'color-rendering', 'cx', 'cy', 'd', 'dx', 'dy', 'diffuseconstant', 'direction', 'display', 'divisor', 'dur', 'edgemode', 'elevation', 'end', 'exponent', 'fill', 'fill-opacity', 'fill-rule', 'filter', 'filterunits', 'flood-color', 'flood-opacity', 'font-family', 'font-size', 'font-size-adjust', 'font-stretch', 'font-style', 'font-variant', 'font-weight', 'fx', 'fy', 'g1', 'g2', 'glyph-name', 'glyphref', 'gradientunits', 'gradienttransform', 'height', 'href', 'id', 'image-rendering', 'in', 'in2', 'intercept', 'k', 'k1', 'k2', 'k3', 'k4', 'kerning', 'keypoints', 'keysplines', 'keytimes', 'lang', 'lengthadjust', 'letter-spacing', 'kernelmatrix', 'kernelunitlength', 'lighting-color', 'local', 'marker-end', 'marker-mid', 'marker-start', 'markerheight', 'markerunits', 'markerwidth', 'maskcontentunits', 'maskunits', 'max', 'mask', 'mask-type', 'media', 'method', 'mode', 'min', 'name', 'numoctaves', 'offset', 'operator', 'opacity', 'order', 'orient', 'orientation', 'origin', 'overflow', 'paint-order', 'path', 'pathlength', 'patterncontentunits', 'patterntransform', 'patternunits', 'points', 'preservealpha', 'preserveaspectratio', 'primitiveunits', 'r', 'rx', 'ry', 'radius', 'refx', 'refy', 'repeatcount', 'repeatdur', 'restart', 'result', 'rotate', 'scale', 'seed', 'shape-rendering', 'slope', 'specularconstant', 'specularexponent', 'spreadmethod', 'startoffset', 'stddeviation', 'stitchtiles', 'stop-color', 'stop-opacity', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-opacity', 'stroke', 'stroke-width', 'style', 'surfacescale', 'systemlanguage', 'tabindex', 'tablevalues', 'targetx', 'targety', 'transform', 'transform-origin', 'text-anchor', 'text-decoration', 'text-rendering', 'textlength', 'type', 'u1', 'u2', 'unicode', 'values', 'viewbox', 'visibility', 'version', 'vert-adv-y', 'vert-origin-x', 'vert-origin-y', 'width', 'word-spacing', 'wrap', 'writing-mode', 'xchannelselector', 'ychannelselector', 'x', 'x1', 'x2', 'xmlns', 'y', 'y1', 'y2', 'z', 'zoomandpan']);
+    const mathMl = freeze(['accent', 'accentunder', 'align', 'bevelled', 'close', 'columnsalign', 'columnlines', 'columnspan', 'denomalign', 'depth', 'dir', 'display', 'displaystyle', 'encoding', 'fence', 'frame', 'height', 'href', 'id', 'largeop', 'length', 'linethickness', 'lspace', 'lquote', 'mathbackground', 'mathcolor', 'mathsize', 'mathvariant', 'maxsize', 'minsize', 'movablelimits', 'notation', 'numalign', 'open', 'rowalign', 'rowlines', 'rowspacing', 'rowspan', 'rspace', 'rquote', 'scriptlevel', 'scriptminsize', 'scriptsizemultiplier', 'selection', 'separator', 'separators', 'stretchy', 'subscriptshift', 'supscriptshift', 'symmetric', 'voffset', 'width', 'xmlns']);
+    const xml = freeze(['xlink:href', 'xml:id', 'xlink:title', 'xml:space', 'xmlns:xlink']);
+
+    // eslint-disable-next-line unicorn/better-regex
+    const MUSTACHE_EXPR = seal(/\{\{[\w\W]*|[\w\W]*\}\}/gm); // Specify template detection regex for SAFE_FOR_TEMPLATES mode
+    const ERB_EXPR = seal(/<%[\w\W]*|[\w\W]*%>/gm);
+    const TMPLIT_EXPR = seal(/\$\{[\w\W]*/gm); // eslint-disable-line unicorn/better-regex
+    const DATA_ATTR = seal(/^data-[\-\w.\u00B7-\uFFFF]+$/); // eslint-disable-line no-useless-escape
+    const ARIA_ATTR = seal(/^aria-[\-\w]+$/); // eslint-disable-line no-useless-escape
+    const IS_ALLOWED_URI = seal(/^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i // eslint-disable-line no-useless-escape
+    );
+    const IS_SCRIPT_OR_DATA = seal(/^(?:\w+script|data):/i);
+    const ATTR_WHITESPACE = seal(/[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g // eslint-disable-line no-control-regex
+    );
+    const DOCTYPE_NAME = seal(/^html$/i);
+    const CUSTOM_ELEMENT = seal(/^[a-z][.\w]*(-[.\w]+)+$/i);
+
+    var EXPRESSIONS = /*#__PURE__*/Object.freeze({
+      __proto__: null,
+      ARIA_ATTR: ARIA_ATTR,
+      ATTR_WHITESPACE: ATTR_WHITESPACE,
+      CUSTOM_ELEMENT: CUSTOM_ELEMENT,
+      DATA_ATTR: DATA_ATTR,
+      DOCTYPE_NAME: DOCTYPE_NAME,
+      ERB_EXPR: ERB_EXPR,
+      IS_ALLOWED_URI: IS_ALLOWED_URI,
+      IS_SCRIPT_OR_DATA: IS_SCRIPT_OR_DATA,
+      MUSTACHE_EXPR: MUSTACHE_EXPR,
+      TMPLIT_EXPR: TMPLIT_EXPR
+    });
+
+    /* eslint-disable @typescript-eslint/indent */
+    // https://developer.mozilla.org/en-US/docs/Web/API/Node/nodeType
+    const NODE_TYPE = {
+      element: 1,
+      text: 3,
+      // Deprecated
+      progressingInstruction: 7,
+      comment: 8,
+      document: 9};
+    const getGlobal = function getGlobal() {
+      return typeof window === 'undefined' ? null : window;
+    };
+    /**
+     * Creates a no-op policy for internal use only.
+     * Don't export this function outside this module!
+     * @param trustedTypes The policy factory.
+     * @param purifyHostElement The Script element used to load DOMPurify (to determine policy name suffix).
+     * @return The policy created (or null, if Trusted Types
+     * are not supported or creating the policy failed).
+     */
+    const _createTrustedTypesPolicy = function _createTrustedTypesPolicy(trustedTypes, purifyHostElement) {
+      if (typeof trustedTypes !== 'object' || typeof trustedTypes.createPolicy !== 'function') {
+        return null;
+      }
+      // Allow the callers to control the unique policy name
+      // by adding a data-tt-policy-suffix to the script element with the DOMPurify.
+      // Policy creation with duplicate names throws in Trusted Types.
+      let suffix = null;
+      const ATTR_NAME = 'data-tt-policy-suffix';
+      if (purifyHostElement && purifyHostElement.hasAttribute(ATTR_NAME)) {
+        suffix = purifyHostElement.getAttribute(ATTR_NAME);
+      }
+      const policyName = 'dompurify' + (suffix ? '#' + suffix : '');
+      try {
+        return trustedTypes.createPolicy(policyName, {
+          createHTML(html) {
+            return html;
+          },
+          createScriptURL(scriptUrl) {
+            return scriptUrl;
+          }
+        });
+      } catch (_) {
+        // Policy creation failed (most likely another DOMPurify script has
+        // already run). Skip creating the policy, as this will only cause errors
+        // if TT are enforced.
+        console.warn('TrustedTypes policy ' + policyName + ' could not be created.');
+        return null;
+      }
+    };
+    const _createHooksMap = function _createHooksMap() {
+      return {
+        afterSanitizeAttributes: [],
+        afterSanitizeElements: [],
+        afterSanitizeShadowDOM: [],
+        beforeSanitizeAttributes: [],
+        beforeSanitizeElements: [],
+        beforeSanitizeShadowDOM: [],
+        uponSanitizeAttribute: [],
+        uponSanitizeElement: [],
+        uponSanitizeShadowNode: []
+      };
+    };
+    function createDOMPurify() {
+      let window = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : getGlobal();
+      const DOMPurify = root => createDOMPurify(root);
+      DOMPurify.version = '3.3.1';
+      DOMPurify.removed = [];
+      if (!window || !window.document || window.document.nodeType !== NODE_TYPE.document || !window.Element) {
+        // Not running in a browser, provide a factory function
+        // so that you can pass your own Window
+        DOMPurify.isSupported = false;
+        return DOMPurify;
+      }
+      let {
+        document
+      } = window;
+      const originalDocument = document;
+      const currentScript = originalDocument.currentScript;
+      const {
+        DocumentFragment,
+        HTMLTemplateElement,
+        Node,
+        Element,
+        NodeFilter,
+        NamedNodeMap = window.NamedNodeMap || window.MozNamedAttrMap,
+        HTMLFormElement,
+        DOMParser,
+        trustedTypes
+      } = window;
+      const ElementPrototype = Element.prototype;
+      const cloneNode = lookupGetter(ElementPrototype, 'cloneNode');
+      const remove = lookupGetter(ElementPrototype, 'remove');
+      const getNextSibling = lookupGetter(ElementPrototype, 'nextSibling');
+      const getChildNodes = lookupGetter(ElementPrototype, 'childNodes');
+      const getParentNode = lookupGetter(ElementPrototype, 'parentNode');
+      // As per issue #47, the web-components registry is inherited by a
+      // new document created via createHTMLDocument. As per the spec
+      // (http://w3c.github.io/webcomponents/spec/custom/#creating-and-passing-registries)
+      // a new empty registry is used when creating a template contents owner
+      // document, so we use that as our parent document to ensure nothing
+      // is inherited.
+      if (typeof HTMLTemplateElement === 'function') {
+        const template = document.createElement('template');
+        if (template.content && template.content.ownerDocument) {
+          document = template.content.ownerDocument;
+        }
+      }
+      let trustedTypesPolicy;
+      let emptyHTML = '';
+      const {
+        implementation,
+        createNodeIterator,
+        createDocumentFragment,
+        getElementsByTagName
+      } = document;
+      const {
+        importNode
+      } = originalDocument;
+      let hooks = _createHooksMap();
+      /**
+       * Expose whether this browser supports running the full DOMPurify.
+       */
+      DOMPurify.isSupported = typeof entries === 'function' && typeof getParentNode === 'function' && implementation && implementation.createHTMLDocument !== undefined;
+      const {
+        MUSTACHE_EXPR,
+        ERB_EXPR,
+        TMPLIT_EXPR,
+        DATA_ATTR,
+        ARIA_ATTR,
+        IS_SCRIPT_OR_DATA,
+        ATTR_WHITESPACE,
+        CUSTOM_ELEMENT
+      } = EXPRESSIONS;
+      let {
+        IS_ALLOWED_URI: IS_ALLOWED_URI$1
+      } = EXPRESSIONS;
+      /**
+       * We consider the elements and attributes below to be safe. Ideally
+       * don't add any new ones but feel free to remove unwanted ones.
+       */
+      /* allowed element names */
+      let ALLOWED_TAGS = null;
+      const DEFAULT_ALLOWED_TAGS = addToSet({}, [...html$1, ...svg$1, ...svgFilters, ...mathMl$1, ...text]);
+      /* Allowed attribute names */
+      let ALLOWED_ATTR = null;
+      const DEFAULT_ALLOWED_ATTR = addToSet({}, [...html, ...svg, ...mathMl, ...xml]);
+      /*
+       * Configure how DOMPurify should handle custom elements and their attributes as well as customized built-in elements.
+       * @property {RegExp|Function|null} tagNameCheck one of [null, regexPattern, predicate]. Default: `null` (disallow any custom elements)
+       * @property {RegExp|Function|null} attributeNameCheck one of [null, regexPattern, predicate]. Default: `null` (disallow any attributes not on the allow list)
+       * @property {boolean} allowCustomizedBuiltInElements allow custom elements derived from built-ins if they pass CUSTOM_ELEMENT_HANDLING.tagNameCheck. Default: `false`.
+       */
+      let CUSTOM_ELEMENT_HANDLING = Object.seal(create(null, {
+        tagNameCheck: {
+          writable: true,
+          configurable: false,
+          enumerable: true,
+          value: null
+        },
+        attributeNameCheck: {
+          writable: true,
+          configurable: false,
+          enumerable: true,
+          value: null
+        },
+        allowCustomizedBuiltInElements: {
+          writable: true,
+          configurable: false,
+          enumerable: true,
+          value: false
+        }
+      }));
+      /* Explicitly forbidden tags (overrides ALLOWED_TAGS/ADD_TAGS) */
+      let FORBID_TAGS = null;
+      /* Explicitly forbidden attributes (overrides ALLOWED_ATTR/ADD_ATTR) */
+      let FORBID_ATTR = null;
+      /* Config object to store ADD_TAGS/ADD_ATTR functions (when used as functions) */
+      const EXTRA_ELEMENT_HANDLING = Object.seal(create(null, {
+        tagCheck: {
+          writable: true,
+          configurable: false,
+          enumerable: true,
+          value: null
+        },
+        attributeCheck: {
+          writable: true,
+          configurable: false,
+          enumerable: true,
+          value: null
+        }
+      }));
+      /* Decide if ARIA attributes are okay */
+      let ALLOW_ARIA_ATTR = true;
+      /* Decide if custom data attributes are okay */
+      let ALLOW_DATA_ATTR = true;
+      /* Decide if unknown protocols are okay */
+      let ALLOW_UNKNOWN_PROTOCOLS = false;
+      /* Decide if self-closing tags in attributes are allowed.
+       * Usually removed due to a mXSS issue in jQuery 3.0 */
+      let ALLOW_SELF_CLOSE_IN_ATTR = true;
+      /* Output should be safe for common template engines.
+       * This means, DOMPurify removes data attributes, mustaches and ERB
+       */
+      let SAFE_FOR_TEMPLATES = false;
+      /* Output should be safe even for XML used within HTML and alike.
+       * This means, DOMPurify removes comments when containing risky content.
+       */
+      let SAFE_FOR_XML = true;
+      /* Decide if document with <html>... should be returned */
+      let WHOLE_DOCUMENT = false;
+      /* Track whether config is already set on this instance of DOMPurify. */
+      let SET_CONFIG = false;
+      /* Decide if all elements (e.g. style, script) must be children of
+       * document.body. By default, browsers might move them to document.head */
+      let FORCE_BODY = false;
+      /* Decide if a DOM `HTMLBodyElement` should be returned, instead of a html
+       * string (or a TrustedHTML object if Trusted Types are supported).
+       * If `WHOLE_DOCUMENT` is enabled a `HTMLHtmlElement` will be returned instead
+       */
+      let RETURN_DOM = false;
+      /* Decide if a DOM `DocumentFragment` should be returned, instead of a html
+       * string  (or a TrustedHTML object if Trusted Types are supported) */
+      let RETURN_DOM_FRAGMENT = false;
+      /* Try to return a Trusted Type object instead of a string, return a string in
+       * case Trusted Types are not supported  */
+      let RETURN_TRUSTED_TYPE = false;
+      /* Output should be free from DOM clobbering attacks?
+       * This sanitizes markups named with colliding, clobberable built-in DOM APIs.
+       */
+      let SANITIZE_DOM = true;
+      /* Achieve full DOM Clobbering protection by isolating the namespace of named
+       * properties and JS variables, mitigating attacks that abuse the HTML/DOM spec rules.
+       *
+       * HTML/DOM spec rules that enable DOM Clobbering:
+       *   - Named Access on Window (§7.3.3)
+       *   - DOM Tree Accessors (§3.1.5)
+       *   - Form Element Parent-Child Relations (§4.10.3)
+       *   - Iframe srcdoc / Nested WindowProxies (§4.8.5)
+       *   - HTMLCollection (§4.2.10.2)
+       *
+       * Namespace isolation is implemented by prefixing `id` and `name` attributes
+       * with a constant string, i.e., `user-content-`
+       */
+      let SANITIZE_NAMED_PROPS = false;
+      const SANITIZE_NAMED_PROPS_PREFIX = 'user-content-';
+      /* Keep element content when removing element? */
+      let KEEP_CONTENT = true;
+      /* If a `Node` is passed to sanitize(), then performs sanitization in-place instead
+       * of importing it into a new Document and returning a sanitized copy */
+      let IN_PLACE = false;
+      /* Allow usage of profiles like html, svg and mathMl */
+      let USE_PROFILES = {};
+      /* Tags to ignore content of when KEEP_CONTENT is true */
+      let FORBID_CONTENTS = null;
+      const DEFAULT_FORBID_CONTENTS = addToSet({}, ['annotation-xml', 'audio', 'colgroup', 'desc', 'foreignobject', 'head', 'iframe', 'math', 'mi', 'mn', 'mo', 'ms', 'mtext', 'noembed', 'noframes', 'noscript', 'plaintext', 'script', 'style', 'svg', 'template', 'thead', 'title', 'video', 'xmp']);
+      /* Tags that are safe for data: URIs */
+      let DATA_URI_TAGS = null;
+      const DEFAULT_DATA_URI_TAGS = addToSet({}, ['audio', 'video', 'img', 'source', 'image', 'track']);
+      /* Attributes safe for values like "javascript:" */
+      let URI_SAFE_ATTRIBUTES = null;
+      const DEFAULT_URI_SAFE_ATTRIBUTES = addToSet({}, ['alt', 'class', 'for', 'id', 'label', 'name', 'pattern', 'placeholder', 'role', 'summary', 'title', 'value', 'style', 'xmlns']);
+      const MATHML_NAMESPACE = 'http://www.w3.org/1998/Math/MathML';
+      const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+      const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+      /* Document namespace */
+      let NAMESPACE = HTML_NAMESPACE;
+      let IS_EMPTY_INPUT = false;
+      /* Allowed XHTML+XML namespaces */
+      let ALLOWED_NAMESPACES = null;
+      const DEFAULT_ALLOWED_NAMESPACES = addToSet({}, [MATHML_NAMESPACE, SVG_NAMESPACE, HTML_NAMESPACE], stringToString);
+      let MATHML_TEXT_INTEGRATION_POINTS = addToSet({}, ['mi', 'mo', 'mn', 'ms', 'mtext']);
+      let HTML_INTEGRATION_POINTS = addToSet({}, ['annotation-xml']);
+      // Certain elements are allowed in both SVG and HTML
+      // namespace. We need to specify them explicitly
+      // so that they don't get erroneously deleted from
+      // HTML namespace.
+      const COMMON_SVG_AND_HTML_ELEMENTS = addToSet({}, ['title', 'style', 'font', 'a', 'script']);
+      /* Parsing of strict XHTML documents */
+      let PARSER_MEDIA_TYPE = null;
+      const SUPPORTED_PARSER_MEDIA_TYPES = ['application/xhtml+xml', 'text/html'];
+      const DEFAULT_PARSER_MEDIA_TYPE = 'text/html';
+      let transformCaseFunc = null;
+      /* Keep a reference to config to pass to hooks */
+      let CONFIG = null;
+      /* Ideally, do not touch anything below this line */
+      /* ______________________________________________ */
+      const formElement = document.createElement('form');
+      const isRegexOrFunction = function isRegexOrFunction(testValue) {
+        return testValue instanceof RegExp || testValue instanceof Function;
+      };
+      /**
+       * _parseConfig
+       *
+       * @param cfg optional config literal
+       */
+      // eslint-disable-next-line complexity
+      const _parseConfig = function _parseConfig() {
+        let cfg = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
+        if (CONFIG && CONFIG === cfg) {
+          return;
+        }
+        /* Shield configuration object from tampering */
+        if (!cfg || typeof cfg !== 'object') {
+          cfg = {};
+        }
+        /* Shield configuration object from prototype pollution */
+        cfg = clone(cfg);
+        PARSER_MEDIA_TYPE =
+        // eslint-disable-next-line unicorn/prefer-includes
+        SUPPORTED_PARSER_MEDIA_TYPES.indexOf(cfg.PARSER_MEDIA_TYPE) === -1 ? DEFAULT_PARSER_MEDIA_TYPE : cfg.PARSER_MEDIA_TYPE;
+        // HTML tags and attributes are not case-sensitive, converting to lowercase. Keeping XHTML as is.
+        transformCaseFunc = PARSER_MEDIA_TYPE === 'application/xhtml+xml' ? stringToString : stringToLowerCase;
+        /* Set configuration parameters */
+        ALLOWED_TAGS = objectHasOwnProperty(cfg, 'ALLOWED_TAGS') ? addToSet({}, cfg.ALLOWED_TAGS, transformCaseFunc) : DEFAULT_ALLOWED_TAGS;
+        ALLOWED_ATTR = objectHasOwnProperty(cfg, 'ALLOWED_ATTR') ? addToSet({}, cfg.ALLOWED_ATTR, transformCaseFunc) : DEFAULT_ALLOWED_ATTR;
+        ALLOWED_NAMESPACES = objectHasOwnProperty(cfg, 'ALLOWED_NAMESPACES') ? addToSet({}, cfg.ALLOWED_NAMESPACES, stringToString) : DEFAULT_ALLOWED_NAMESPACES;
+        URI_SAFE_ATTRIBUTES = objectHasOwnProperty(cfg, 'ADD_URI_SAFE_ATTR') ? addToSet(clone(DEFAULT_URI_SAFE_ATTRIBUTES), cfg.ADD_URI_SAFE_ATTR, transformCaseFunc) : DEFAULT_URI_SAFE_ATTRIBUTES;
+        DATA_URI_TAGS = objectHasOwnProperty(cfg, 'ADD_DATA_URI_TAGS') ? addToSet(clone(DEFAULT_DATA_URI_TAGS), cfg.ADD_DATA_URI_TAGS, transformCaseFunc) : DEFAULT_DATA_URI_TAGS;
+        FORBID_CONTENTS = objectHasOwnProperty(cfg, 'FORBID_CONTENTS') ? addToSet({}, cfg.FORBID_CONTENTS, transformCaseFunc) : DEFAULT_FORBID_CONTENTS;
+        FORBID_TAGS = objectHasOwnProperty(cfg, 'FORBID_TAGS') ? addToSet({}, cfg.FORBID_TAGS, transformCaseFunc) : clone({});
+        FORBID_ATTR = objectHasOwnProperty(cfg, 'FORBID_ATTR') ? addToSet({}, cfg.FORBID_ATTR, transformCaseFunc) : clone({});
+        USE_PROFILES = objectHasOwnProperty(cfg, 'USE_PROFILES') ? cfg.USE_PROFILES : false;
+        ALLOW_ARIA_ATTR = cfg.ALLOW_ARIA_ATTR !== false; // Default true
+        ALLOW_DATA_ATTR = cfg.ALLOW_DATA_ATTR !== false; // Default true
+        ALLOW_UNKNOWN_PROTOCOLS = cfg.ALLOW_UNKNOWN_PROTOCOLS || false; // Default false
+        ALLOW_SELF_CLOSE_IN_ATTR = cfg.ALLOW_SELF_CLOSE_IN_ATTR !== false; // Default true
+        SAFE_FOR_TEMPLATES = cfg.SAFE_FOR_TEMPLATES || false; // Default false
+        SAFE_FOR_XML = cfg.SAFE_FOR_XML !== false; // Default true
+        WHOLE_DOCUMENT = cfg.WHOLE_DOCUMENT || false; // Default false
+        RETURN_DOM = cfg.RETURN_DOM || false; // Default false
+        RETURN_DOM_FRAGMENT = cfg.RETURN_DOM_FRAGMENT || false; // Default false
+        RETURN_TRUSTED_TYPE = cfg.RETURN_TRUSTED_TYPE || false; // Default false
+        FORCE_BODY = cfg.FORCE_BODY || false; // Default false
+        SANITIZE_DOM = cfg.SANITIZE_DOM !== false; // Default true
+        SANITIZE_NAMED_PROPS = cfg.SANITIZE_NAMED_PROPS || false; // Default false
+        KEEP_CONTENT = cfg.KEEP_CONTENT !== false; // Default true
+        IN_PLACE = cfg.IN_PLACE || false; // Default false
+        IS_ALLOWED_URI$1 = cfg.ALLOWED_URI_REGEXP || IS_ALLOWED_URI;
+        NAMESPACE = cfg.NAMESPACE || HTML_NAMESPACE;
+        MATHML_TEXT_INTEGRATION_POINTS = cfg.MATHML_TEXT_INTEGRATION_POINTS || MATHML_TEXT_INTEGRATION_POINTS;
+        HTML_INTEGRATION_POINTS = cfg.HTML_INTEGRATION_POINTS || HTML_INTEGRATION_POINTS;
+        CUSTOM_ELEMENT_HANDLING = cfg.CUSTOM_ELEMENT_HANDLING || {};
+        if (cfg.CUSTOM_ELEMENT_HANDLING && isRegexOrFunction(cfg.CUSTOM_ELEMENT_HANDLING.tagNameCheck)) {
+          CUSTOM_ELEMENT_HANDLING.tagNameCheck = cfg.CUSTOM_ELEMENT_HANDLING.tagNameCheck;
+        }
+        if (cfg.CUSTOM_ELEMENT_HANDLING && isRegexOrFunction(cfg.CUSTOM_ELEMENT_HANDLING.attributeNameCheck)) {
+          CUSTOM_ELEMENT_HANDLING.attributeNameCheck = cfg.CUSTOM_ELEMENT_HANDLING.attributeNameCheck;
+        }
+        if (cfg.CUSTOM_ELEMENT_HANDLING && typeof cfg.CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements === 'boolean') {
+          CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements = cfg.CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements;
+        }
+        if (SAFE_FOR_TEMPLATES) {
+          ALLOW_DATA_ATTR = false;
+        }
+        if (RETURN_DOM_FRAGMENT) {
+          RETURN_DOM = true;
+        }
+        /* Parse profile info */
+        if (USE_PROFILES) {
+          ALLOWED_TAGS = addToSet({}, text);
+          ALLOWED_ATTR = [];
+          if (USE_PROFILES.html === true) {
+            addToSet(ALLOWED_TAGS, html$1);
+            addToSet(ALLOWED_ATTR, html);
+          }
+          if (USE_PROFILES.svg === true) {
+            addToSet(ALLOWED_TAGS, svg$1);
+            addToSet(ALLOWED_ATTR, svg);
+            addToSet(ALLOWED_ATTR, xml);
+          }
+          if (USE_PROFILES.svgFilters === true) {
+            addToSet(ALLOWED_TAGS, svgFilters);
+            addToSet(ALLOWED_ATTR, svg);
+            addToSet(ALLOWED_ATTR, xml);
+          }
+          if (USE_PROFILES.mathMl === true) {
+            addToSet(ALLOWED_TAGS, mathMl$1);
+            addToSet(ALLOWED_ATTR, mathMl);
+            addToSet(ALLOWED_ATTR, xml);
+          }
+        }
+        /* Merge configuration parameters */
+        if (cfg.ADD_TAGS) {
+          if (typeof cfg.ADD_TAGS === 'function') {
+            EXTRA_ELEMENT_HANDLING.tagCheck = cfg.ADD_TAGS;
+          } else {
+            if (ALLOWED_TAGS === DEFAULT_ALLOWED_TAGS) {
+              ALLOWED_TAGS = clone(ALLOWED_TAGS);
+            }
+            addToSet(ALLOWED_TAGS, cfg.ADD_TAGS, transformCaseFunc);
+          }
+        }
+        if (cfg.ADD_ATTR) {
+          if (typeof cfg.ADD_ATTR === 'function') {
+            EXTRA_ELEMENT_HANDLING.attributeCheck = cfg.ADD_ATTR;
+          } else {
+            if (ALLOWED_ATTR === DEFAULT_ALLOWED_ATTR) {
+              ALLOWED_ATTR = clone(ALLOWED_ATTR);
+            }
+            addToSet(ALLOWED_ATTR, cfg.ADD_ATTR, transformCaseFunc);
+          }
+        }
+        if (cfg.ADD_URI_SAFE_ATTR) {
+          addToSet(URI_SAFE_ATTRIBUTES, cfg.ADD_URI_SAFE_ATTR, transformCaseFunc);
+        }
+        if (cfg.FORBID_CONTENTS) {
+          if (FORBID_CONTENTS === DEFAULT_FORBID_CONTENTS) {
+            FORBID_CONTENTS = clone(FORBID_CONTENTS);
+          }
+          addToSet(FORBID_CONTENTS, cfg.FORBID_CONTENTS, transformCaseFunc);
+        }
+        if (cfg.ADD_FORBID_CONTENTS) {
+          if (FORBID_CONTENTS === DEFAULT_FORBID_CONTENTS) {
+            FORBID_CONTENTS = clone(FORBID_CONTENTS);
+          }
+          addToSet(FORBID_CONTENTS, cfg.ADD_FORBID_CONTENTS, transformCaseFunc);
+        }
+        /* Add #text in case KEEP_CONTENT is set to true */
+        if (KEEP_CONTENT) {
+          ALLOWED_TAGS['#text'] = true;
+        }
+        /* Add html, head and body to ALLOWED_TAGS in case WHOLE_DOCUMENT is true */
+        if (WHOLE_DOCUMENT) {
+          addToSet(ALLOWED_TAGS, ['html', 'head', 'body']);
+        }
+        /* Add tbody to ALLOWED_TAGS in case tables are permitted, see #286, #365 */
+        if (ALLOWED_TAGS.table) {
+          addToSet(ALLOWED_TAGS, ['tbody']);
+          delete FORBID_TAGS.tbody;
+        }
+        if (cfg.TRUSTED_TYPES_POLICY) {
+          if (typeof cfg.TRUSTED_TYPES_POLICY.createHTML !== 'function') {
+            throw typeErrorCreate('TRUSTED_TYPES_POLICY configuration option must provide a "createHTML" hook.');
+          }
+          if (typeof cfg.TRUSTED_TYPES_POLICY.createScriptURL !== 'function') {
+            throw typeErrorCreate('TRUSTED_TYPES_POLICY configuration option must provide a "createScriptURL" hook.');
+          }
+          // Overwrite existing TrustedTypes policy.
+          trustedTypesPolicy = cfg.TRUSTED_TYPES_POLICY;
+          // Sign local variables required by `sanitize`.
+          emptyHTML = trustedTypesPolicy.createHTML('');
+        } else {
+          // Uninitialized policy, attempt to initialize the internal dompurify policy.
+          if (trustedTypesPolicy === undefined) {
+            trustedTypesPolicy = _createTrustedTypesPolicy(trustedTypes, currentScript);
+          }
+          // If creating the internal policy succeeded sign internal variables.
+          if (trustedTypesPolicy !== null && typeof emptyHTML === 'string') {
+            emptyHTML = trustedTypesPolicy.createHTML('');
+          }
+        }
+        // Prevent further manipulation of configuration.
+        // Not available in IE8, Safari 5, etc.
+        if (freeze) {
+          freeze(cfg);
+        }
+        CONFIG = cfg;
+      };
+      /* Keep track of all possible SVG and MathML tags
+       * so that we can perform the namespace checks
+       * correctly. */
+      const ALL_SVG_TAGS = addToSet({}, [...svg$1, ...svgFilters, ...svgDisallowed]);
+      const ALL_MATHML_TAGS = addToSet({}, [...mathMl$1, ...mathMlDisallowed]);
+      /**
+       * @param element a DOM element whose namespace is being checked
+       * @returns Return false if the element has a
+       *  namespace that a spec-compliant parser would never
+       *  return. Return true otherwise.
+       */
+      const _checkValidNamespace = function _checkValidNamespace(element) {
+        let parent = getParentNode(element);
+        // In JSDOM, if we're inside shadow DOM, then parentNode
+        // can be null. We just simulate parent in this case.
+        if (!parent || !parent.tagName) {
+          parent = {
+            namespaceURI: NAMESPACE,
+            tagName: 'template'
+          };
+        }
+        const tagName = stringToLowerCase(element.tagName);
+        const parentTagName = stringToLowerCase(parent.tagName);
+        if (!ALLOWED_NAMESPACES[element.namespaceURI]) {
+          return false;
+        }
+        if (element.namespaceURI === SVG_NAMESPACE) {
+          // The only way to switch from HTML namespace to SVG
+          // is via <svg>. If it happens via any other tag, then
+          // it should be killed.
+          if (parent.namespaceURI === HTML_NAMESPACE) {
+            return tagName === 'svg';
+          }
+          // The only way to switch from MathML to SVG is via`
+          // svg if parent is either <annotation-xml> or MathML
+          // text integration points.
+          if (parent.namespaceURI === MATHML_NAMESPACE) {
+            return tagName === 'svg' && (parentTagName === 'annotation-xml' || MATHML_TEXT_INTEGRATION_POINTS[parentTagName]);
+          }
+          // We only allow elements that are defined in SVG
+          // spec. All others are disallowed in SVG namespace.
+          return Boolean(ALL_SVG_TAGS[tagName]);
+        }
+        if (element.namespaceURI === MATHML_NAMESPACE) {
+          // The only way to switch from HTML namespace to MathML
+          // is via <math>. If it happens via any other tag, then
+          // it should be killed.
+          if (parent.namespaceURI === HTML_NAMESPACE) {
+            return tagName === 'math';
+          }
+          // The only way to switch from SVG to MathML is via
+          // <math> and HTML integration points
+          if (parent.namespaceURI === SVG_NAMESPACE) {
+            return tagName === 'math' && HTML_INTEGRATION_POINTS[parentTagName];
+          }
+          // We only allow elements that are defined in MathML
+          // spec. All others are disallowed in MathML namespace.
+          return Boolean(ALL_MATHML_TAGS[tagName]);
+        }
+        if (element.namespaceURI === HTML_NAMESPACE) {
+          // The only way to switch from SVG to HTML is via
+          // HTML integration points, and from MathML to HTML
+          // is via MathML text integration points
+          if (parent.namespaceURI === SVG_NAMESPACE && !HTML_INTEGRATION_POINTS[parentTagName]) {
+            return false;
+          }
+          if (parent.namespaceURI === MATHML_NAMESPACE && !MATHML_TEXT_INTEGRATION_POINTS[parentTagName]) {
+            return false;
+          }
+          // We disallow tags that are specific for MathML
+          // or SVG and should never appear in HTML namespace
+          return !ALL_MATHML_TAGS[tagName] && (COMMON_SVG_AND_HTML_ELEMENTS[tagName] || !ALL_SVG_TAGS[tagName]);
+        }
+        // For XHTML and XML documents that support custom namespaces
+        if (PARSER_MEDIA_TYPE === 'application/xhtml+xml' && ALLOWED_NAMESPACES[element.namespaceURI]) {
+          return true;
+        }
+        // The code should never reach this place (this means
+        // that the element somehow got namespace that is not
+        // HTML, SVG, MathML or allowed via ALLOWED_NAMESPACES).
+        // Return false just in case.
+        return false;
+      };
+      /**
+       * _forceRemove
+       *
+       * @param node a DOM node
+       */
+      const _forceRemove = function _forceRemove(node) {
+        arrayPush(DOMPurify.removed, {
+          element: node
+        });
+        try {
+          // eslint-disable-next-line unicorn/prefer-dom-node-remove
+          getParentNode(node).removeChild(node);
+        } catch (_) {
+          remove(node);
+        }
+      };
+      /**
+       * _removeAttribute
+       *
+       * @param name an Attribute name
+       * @param element a DOM node
+       */
+      const _removeAttribute = function _removeAttribute(name, element) {
+        try {
+          arrayPush(DOMPurify.removed, {
+            attribute: element.getAttributeNode(name),
+            from: element
+          });
+        } catch (_) {
+          arrayPush(DOMPurify.removed, {
+            attribute: null,
+            from: element
+          });
+        }
+        element.removeAttribute(name);
+        // We void attribute values for unremovable "is" attributes
+        if (name === 'is') {
+          if (RETURN_DOM || RETURN_DOM_FRAGMENT) {
+            try {
+              _forceRemove(element);
+            } catch (_) {}
+          } else {
+            try {
+              element.setAttribute(name, '');
+            } catch (_) {}
+          }
+        }
+      };
+      /**
+       * _initDocument
+       *
+       * @param dirty - a string of dirty markup
+       * @return a DOM, filled with the dirty markup
+       */
+      const _initDocument = function _initDocument(dirty) {
+        /* Create a HTML document */
+        let doc = null;
+        let leadingWhitespace = null;
+        if (FORCE_BODY) {
+          dirty = '<remove></remove>' + dirty;
+        } else {
+          /* If FORCE_BODY isn't used, leading whitespace needs to be preserved manually */
+          const matches = stringMatch(dirty, /^[\r\n\t ]+/);
+          leadingWhitespace = matches && matches[0];
+        }
+        if (PARSER_MEDIA_TYPE === 'application/xhtml+xml' && NAMESPACE === HTML_NAMESPACE) {
+          // Root of XHTML doc must contain xmlns declaration (see https://www.w3.org/TR/xhtml1/normative.html#strict)
+          dirty = '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body>' + dirty + '</body></html>';
+        }
+        const dirtyPayload = trustedTypesPolicy ? trustedTypesPolicy.createHTML(dirty) : dirty;
+        /*
+         * Use the DOMParser API by default, fallback later if needs be
+         * DOMParser not work for svg when has multiple root element.
+         */
+        if (NAMESPACE === HTML_NAMESPACE) {
+          try {
+            doc = new DOMParser().parseFromString(dirtyPayload, PARSER_MEDIA_TYPE);
+          } catch (_) {}
+        }
+        /* Use createHTMLDocument in case DOMParser is not available */
+        if (!doc || !doc.documentElement) {
+          doc = implementation.createDocument(NAMESPACE, 'template', null);
+          try {
+            doc.documentElement.innerHTML = IS_EMPTY_INPUT ? emptyHTML : dirtyPayload;
+          } catch (_) {
+            // Syntax error if dirtyPayload is invalid xml
+          }
+        }
+        const body = doc.body || doc.documentElement;
+        if (dirty && leadingWhitespace) {
+          body.insertBefore(document.createTextNode(leadingWhitespace), body.childNodes[0] || null);
+        }
+        /* Work on whole document or just its body */
+        if (NAMESPACE === HTML_NAMESPACE) {
+          return getElementsByTagName.call(doc, WHOLE_DOCUMENT ? 'html' : 'body')[0];
+        }
+        return WHOLE_DOCUMENT ? doc.documentElement : body;
+      };
+      /**
+       * Creates a NodeIterator object that you can use to traverse filtered lists of nodes or elements in a document.
+       *
+       * @param root The root element or node to start traversing on.
+       * @return The created NodeIterator
+       */
+      const _createNodeIterator = function _createNodeIterator(root) {
+        return createNodeIterator.call(root.ownerDocument || root, root,
+        // eslint-disable-next-line no-bitwise
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_PROCESSING_INSTRUCTION | NodeFilter.SHOW_CDATA_SECTION, null);
+      };
+      /**
+       * _isClobbered
+       *
+       * @param element element to check for clobbering attacks
+       * @return true if clobbered, false if safe
+       */
+      const _isClobbered = function _isClobbered(element) {
+        return element instanceof HTMLFormElement && (typeof element.nodeName !== 'string' || typeof element.textContent !== 'string' || typeof element.removeChild !== 'function' || !(element.attributes instanceof NamedNodeMap) || typeof element.removeAttribute !== 'function' || typeof element.setAttribute !== 'function' || typeof element.namespaceURI !== 'string' || typeof element.insertBefore !== 'function' || typeof element.hasChildNodes !== 'function');
+      };
+      /**
+       * Checks whether the given object is a DOM node.
+       *
+       * @param value object to check whether it's a DOM node
+       * @return true is object is a DOM node
+       */
+      const _isNode = function _isNode(value) {
+        return typeof Node === 'function' && value instanceof Node;
+      };
+      function _executeHooks(hooks, currentNode, data) {
+        arrayForEach(hooks, hook => {
+          hook.call(DOMPurify, currentNode, data, CONFIG);
+        });
+      }
+      /**
+       * _sanitizeElements
+       *
+       * @protect nodeName
+       * @protect textContent
+       * @protect removeChild
+       * @param currentNode to check for permission to exist
+       * @return true if node was killed, false if left alive
+       */
+      const _sanitizeElements = function _sanitizeElements(currentNode) {
+        let content = null;
+        /* Execute a hook if present */
+        _executeHooks(hooks.beforeSanitizeElements, currentNode, null);
+        /* Check if element is clobbered or can clobber */
+        if (_isClobbered(currentNode)) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Now let's check the element's type and name */
+        const tagName = transformCaseFunc(currentNode.nodeName);
+        /* Execute a hook if present */
+        _executeHooks(hooks.uponSanitizeElement, currentNode, {
+          tagName,
+          allowedTags: ALLOWED_TAGS
+        });
+        /* Detect mXSS attempts abusing namespace confusion */
+        if (SAFE_FOR_XML && currentNode.hasChildNodes() && !_isNode(currentNode.firstElementChild) && regExpTest(/<[/\w!]/g, currentNode.innerHTML) && regExpTest(/<[/\w!]/g, currentNode.textContent)) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Remove any occurrence of processing instructions */
+        if (currentNode.nodeType === NODE_TYPE.progressingInstruction) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Remove any kind of possibly harmful comments */
+        if (SAFE_FOR_XML && currentNode.nodeType === NODE_TYPE.comment && regExpTest(/<[/\w]/g, currentNode.data)) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Remove element if anything forbids its presence */
+        if (!(EXTRA_ELEMENT_HANDLING.tagCheck instanceof Function && EXTRA_ELEMENT_HANDLING.tagCheck(tagName)) && (!ALLOWED_TAGS[tagName] || FORBID_TAGS[tagName])) {
+          /* Check if we have a custom element to handle */
+          if (!FORBID_TAGS[tagName] && _isBasicCustomElement(tagName)) {
+            if (CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof RegExp && regExpTest(CUSTOM_ELEMENT_HANDLING.tagNameCheck, tagName)) {
+              return false;
+            }
+            if (CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof Function && CUSTOM_ELEMENT_HANDLING.tagNameCheck(tagName)) {
+              return false;
+            }
+          }
+          /* Keep content except for bad-listed elements */
+          if (KEEP_CONTENT && !FORBID_CONTENTS[tagName]) {
+            const parentNode = getParentNode(currentNode) || currentNode.parentNode;
+            const childNodes = getChildNodes(currentNode) || currentNode.childNodes;
+            if (childNodes && parentNode) {
+              const childCount = childNodes.length;
+              for (let i = childCount - 1; i >= 0; --i) {
+                const childClone = cloneNode(childNodes[i], true);
+                childClone.__removalCount = (currentNode.__removalCount || 0) + 1;
+                parentNode.insertBefore(childClone, getNextSibling(currentNode));
+              }
+            }
+          }
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Check whether element has a valid namespace */
+        if (currentNode instanceof Element && !_checkValidNamespace(currentNode)) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Make sure that older browsers don't get fallback-tag mXSS */
+        if ((tagName === 'noscript' || tagName === 'noembed' || tagName === 'noframes') && regExpTest(/<\/no(script|embed|frames)/i, currentNode.innerHTML)) {
+          _forceRemove(currentNode);
+          return true;
+        }
+        /* Sanitize element content to be template-safe */
+        if (SAFE_FOR_TEMPLATES && currentNode.nodeType === NODE_TYPE.text) {
+          /* Get the element's text content */
+          content = currentNode.textContent;
+          arrayForEach([MUSTACHE_EXPR, ERB_EXPR, TMPLIT_EXPR], expr => {
+            content = stringReplace(content, expr, ' ');
+          });
+          if (currentNode.textContent !== content) {
+            arrayPush(DOMPurify.removed, {
+              element: currentNode.cloneNode()
+            });
+            currentNode.textContent = content;
+          }
+        }
+        /* Execute a hook if present */
+        _executeHooks(hooks.afterSanitizeElements, currentNode, null);
+        return false;
+      };
+      /**
+       * _isValidAttribute
+       *
+       * @param lcTag Lowercase tag name of containing element.
+       * @param lcName Lowercase attribute name.
+       * @param value Attribute value.
+       * @return Returns true if `value` is valid, otherwise false.
+       */
+      // eslint-disable-next-line complexity
+      const _isValidAttribute = function _isValidAttribute(lcTag, lcName, value) {
+        /* Make sure attribute cannot clobber */
+        if (SANITIZE_DOM && (lcName === 'id' || lcName === 'name') && (value in document || value in formElement)) {
+          return false;
+        }
+        /* Allow valid data-* attributes: At least one character after "-"
+            (https://html.spec.whatwg.org/multipage/dom.html#embedding-custom-non-visible-data-with-the-data-*-attributes)
+            XML-compatible (https://html.spec.whatwg.org/multipage/infrastructure.html#xml-compatible and http://www.w3.org/TR/xml/#d0e804)
+            We don't need to check the value; it's always URI safe. */
+        if (ALLOW_DATA_ATTR && !FORBID_ATTR[lcName] && regExpTest(DATA_ATTR, lcName)) ; else if (ALLOW_ARIA_ATTR && regExpTest(ARIA_ATTR, lcName)) ; else if (EXTRA_ELEMENT_HANDLING.attributeCheck instanceof Function && EXTRA_ELEMENT_HANDLING.attributeCheck(lcName, lcTag)) ; else if (!ALLOWED_ATTR[lcName] || FORBID_ATTR[lcName]) {
+          if (
+          // First condition does a very basic check if a) it's basically a valid custom element tagname AND
+          // b) if the tagName passes whatever the user has configured for CUSTOM_ELEMENT_HANDLING.tagNameCheck
+          // and c) if the attribute name passes whatever the user has configured for CUSTOM_ELEMENT_HANDLING.attributeNameCheck
+          _isBasicCustomElement(lcTag) && (CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof RegExp && regExpTest(CUSTOM_ELEMENT_HANDLING.tagNameCheck, lcTag) || CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof Function && CUSTOM_ELEMENT_HANDLING.tagNameCheck(lcTag)) && (CUSTOM_ELEMENT_HANDLING.attributeNameCheck instanceof RegExp && regExpTest(CUSTOM_ELEMENT_HANDLING.attributeNameCheck, lcName) || CUSTOM_ELEMENT_HANDLING.attributeNameCheck instanceof Function && CUSTOM_ELEMENT_HANDLING.attributeNameCheck(lcName, lcTag)) ||
+          // Alternative, second condition checks if it's an `is`-attribute, AND
+          // the value passes whatever the user has configured for CUSTOM_ELEMENT_HANDLING.tagNameCheck
+          lcName === 'is' && CUSTOM_ELEMENT_HANDLING.allowCustomizedBuiltInElements && (CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof RegExp && regExpTest(CUSTOM_ELEMENT_HANDLING.tagNameCheck, value) || CUSTOM_ELEMENT_HANDLING.tagNameCheck instanceof Function && CUSTOM_ELEMENT_HANDLING.tagNameCheck(value))) ; else {
+            return false;
+          }
+          /* Check value is safe. First, is attr inert? If so, is safe */
+        } else if (URI_SAFE_ATTRIBUTES[lcName]) ; else if (regExpTest(IS_ALLOWED_URI$1, stringReplace(value, ATTR_WHITESPACE, ''))) ; else if ((lcName === 'src' || lcName === 'xlink:href' || lcName === 'href') && lcTag !== 'script' && stringIndexOf(value, 'data:') === 0 && DATA_URI_TAGS[lcTag]) ; else if (ALLOW_UNKNOWN_PROTOCOLS && !regExpTest(IS_SCRIPT_OR_DATA, stringReplace(value, ATTR_WHITESPACE, ''))) ; else if (value) {
+          return false;
+        } else ;
+        return true;
+      };
+      /**
+       * _isBasicCustomElement
+       * checks if at least one dash is included in tagName, and it's not the first char
+       * for more sophisticated checking see https://github.com/sindresorhus/validate-element-name
+       *
+       * @param tagName name of the tag of the node to sanitize
+       * @returns Returns true if the tag name meets the basic criteria for a custom element, otherwise false.
+       */
+      const _isBasicCustomElement = function _isBasicCustomElement(tagName) {
+        return tagName !== 'annotation-xml' && stringMatch(tagName, CUSTOM_ELEMENT);
+      };
+      /**
+       * _sanitizeAttributes
+       *
+       * @protect attributes
+       * @protect nodeName
+       * @protect removeAttribute
+       * @protect setAttribute
+       *
+       * @param currentNode to sanitize
+       */
+      const _sanitizeAttributes = function _sanitizeAttributes(currentNode) {
+        /* Execute a hook if present */
+        _executeHooks(hooks.beforeSanitizeAttributes, currentNode, null);
+        const {
+          attributes
+        } = currentNode;
+        /* Check if we have attributes; if not we might have a text node */
+        if (!attributes || _isClobbered(currentNode)) {
+          return;
+        }
+        const hookEvent = {
+          attrName: '',
+          attrValue: '',
+          keepAttr: true,
+          allowedAttributes: ALLOWED_ATTR,
+          forceKeepAttr: undefined
+        };
+        let l = attributes.length;
+        /* Go backwards over all attributes; safely remove bad ones */
+        while (l--) {
+          const attr = attributes[l];
+          const {
+            name,
+            namespaceURI,
+            value: attrValue
+          } = attr;
+          const lcName = transformCaseFunc(name);
+          const initValue = attrValue;
+          let value = name === 'value' ? initValue : stringTrim(initValue);
+          /* Execute a hook if present */
+          hookEvent.attrName = lcName;
+          hookEvent.attrValue = value;
+          hookEvent.keepAttr = true;
+          hookEvent.forceKeepAttr = undefined; // Allows developers to see this is a property they can set
+          _executeHooks(hooks.uponSanitizeAttribute, currentNode, hookEvent);
+          value = hookEvent.attrValue;
+          /* Full DOM Clobbering protection via namespace isolation,
+           * Prefix id and name attributes with `user-content-`
+           */
+          if (SANITIZE_NAMED_PROPS && (lcName === 'id' || lcName === 'name')) {
+            // Remove the attribute with this value
+            _removeAttribute(name, currentNode);
+            // Prefix the value and later re-create the attribute with the sanitized value
+            value = SANITIZE_NAMED_PROPS_PREFIX + value;
+          }
+          /* Work around a security issue with comments inside attributes */
+          if (SAFE_FOR_XML && regExpTest(/((--!?|])>)|<\/(style|title|textarea)/i, value)) {
+            _removeAttribute(name, currentNode);
+            continue;
+          }
+          /* Make sure we cannot easily use animated hrefs, even if animations are allowed */
+          if (lcName === 'attributename' && stringMatch(value, 'href')) {
+            _removeAttribute(name, currentNode);
+            continue;
+          }
+          /* Did the hooks approve of the attribute? */
+          if (hookEvent.forceKeepAttr) {
+            continue;
+          }
+          /* Did the hooks approve of the attribute? */
+          if (!hookEvent.keepAttr) {
+            _removeAttribute(name, currentNode);
+            continue;
+          }
+          /* Work around a security issue in jQuery 3.0 */
+          if (!ALLOW_SELF_CLOSE_IN_ATTR && regExpTest(/\/>/i, value)) {
+            _removeAttribute(name, currentNode);
+            continue;
+          }
+          /* Sanitize attribute content to be template-safe */
+          if (SAFE_FOR_TEMPLATES) {
+            arrayForEach([MUSTACHE_EXPR, ERB_EXPR, TMPLIT_EXPR], expr => {
+              value = stringReplace(value, expr, ' ');
+            });
+          }
+          /* Is `value` valid for this attribute? */
+          const lcTag = transformCaseFunc(currentNode.nodeName);
+          if (!_isValidAttribute(lcTag, lcName, value)) {
+            _removeAttribute(name, currentNode);
+            continue;
+          }
+          /* Handle attributes that require Trusted Types */
+          if (trustedTypesPolicy && typeof trustedTypes === 'object' && typeof trustedTypes.getAttributeType === 'function') {
+            if (namespaceURI) ; else {
+              switch (trustedTypes.getAttributeType(lcTag, lcName)) {
+                case 'TrustedHTML':
+                  {
+                    value = trustedTypesPolicy.createHTML(value);
+                    break;
+                  }
+                case 'TrustedScriptURL':
+                  {
+                    value = trustedTypesPolicy.createScriptURL(value);
+                    break;
+                  }
+              }
+            }
+          }
+          /* Handle invalid data-* attribute set by try-catching it */
+          if (value !== initValue) {
+            try {
+              if (namespaceURI) {
+                currentNode.setAttributeNS(namespaceURI, name, value);
+              } else {
+                /* Fallback to setAttribute() for browser-unrecognized namespaces e.g. "x-schema". */
+                currentNode.setAttribute(name, value);
+              }
+              if (_isClobbered(currentNode)) {
+                _forceRemove(currentNode);
+              } else {
+                arrayPop(DOMPurify.removed);
+              }
+            } catch (_) {
+              _removeAttribute(name, currentNode);
+            }
+          }
+        }
+        /* Execute a hook if present */
+        _executeHooks(hooks.afterSanitizeAttributes, currentNode, null);
+      };
+      /**
+       * _sanitizeShadowDOM
+       *
+       * @param fragment to iterate over recursively
+       */
+      const _sanitizeShadowDOM = function _sanitizeShadowDOM(fragment) {
+        let shadowNode = null;
+        const shadowIterator = _createNodeIterator(fragment);
+        /* Execute a hook if present */
+        _executeHooks(hooks.beforeSanitizeShadowDOM, fragment, null);
+        while (shadowNode = shadowIterator.nextNode()) {
+          /* Execute a hook if present */
+          _executeHooks(hooks.uponSanitizeShadowNode, shadowNode, null);
+          /* Sanitize tags and elements */
+          _sanitizeElements(shadowNode);
+          /* Check attributes next */
+          _sanitizeAttributes(shadowNode);
+          /* Deep shadow DOM detected */
+          if (shadowNode.content instanceof DocumentFragment) {
+            _sanitizeShadowDOM(shadowNode.content);
+          }
+        }
+        /* Execute a hook if present */
+        _executeHooks(hooks.afterSanitizeShadowDOM, fragment, null);
+      };
+      // eslint-disable-next-line complexity
+      DOMPurify.sanitize = function (dirty) {
+        let cfg = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : {};
+        let body = null;
+        let importedNode = null;
+        let currentNode = null;
+        let returnNode = null;
+        /* Make sure we have a string to sanitize.
+          DO NOT return early, as this will return the wrong type if
+          the user has requested a DOM object rather than a string */
+        IS_EMPTY_INPUT = !dirty;
+        if (IS_EMPTY_INPUT) {
+          dirty = '<!-->';
+        }
+        /* Stringify, in case dirty is an object */
+        if (typeof dirty !== 'string' && !_isNode(dirty)) {
+          if (typeof dirty.toString === 'function') {
+            dirty = dirty.toString();
+            if (typeof dirty !== 'string') {
+              throw typeErrorCreate('dirty is not a string, aborting');
+            }
+          } else {
+            throw typeErrorCreate('toString is not a function');
+          }
+        }
+        /* Return dirty HTML if DOMPurify cannot run */
+        if (!DOMPurify.isSupported) {
+          return dirty;
+        }
+        /* Assign config vars */
+        if (!SET_CONFIG) {
+          _parseConfig(cfg);
+        }
+        /* Clean up removed elements */
+        DOMPurify.removed = [];
+        /* Check if dirty is correctly typed for IN_PLACE */
+        if (typeof dirty === 'string') {
+          IN_PLACE = false;
+        }
+        if (IN_PLACE) {
+          /* Do some early pre-sanitization to avoid unsafe root nodes */
+          if (dirty.nodeName) {
+            const tagName = transformCaseFunc(dirty.nodeName);
+            if (!ALLOWED_TAGS[tagName] || FORBID_TAGS[tagName]) {
+              throw typeErrorCreate('root node is forbidden and cannot be sanitized in-place');
+            }
+          }
+        } else if (dirty instanceof Node) {
+          /* If dirty is a DOM element, append to an empty document to avoid
+             elements being stripped by the parser */
+          body = _initDocument('<!---->');
+          importedNode = body.ownerDocument.importNode(dirty, true);
+          if (importedNode.nodeType === NODE_TYPE.element && importedNode.nodeName === 'BODY') {
+            /* Node is already a body, use as is */
+            body = importedNode;
+          } else if (importedNode.nodeName === 'HTML') {
+            body = importedNode;
+          } else {
+            // eslint-disable-next-line unicorn/prefer-dom-node-append
+            body.appendChild(importedNode);
+          }
+        } else {
+          /* Exit directly if we have nothing to do */
+          if (!RETURN_DOM && !SAFE_FOR_TEMPLATES && !WHOLE_DOCUMENT &&
+          // eslint-disable-next-line unicorn/prefer-includes
+          dirty.indexOf('<') === -1) {
+            return trustedTypesPolicy && RETURN_TRUSTED_TYPE ? trustedTypesPolicy.createHTML(dirty) : dirty;
+          }
+          /* Initialize the document to work on */
+          body = _initDocument(dirty);
+          /* Check we have a DOM node from the data */
+          if (!body) {
+            return RETURN_DOM ? null : RETURN_TRUSTED_TYPE ? emptyHTML : '';
+          }
+        }
+        /* Remove first element node (ours) if FORCE_BODY is set */
+        if (body && FORCE_BODY) {
+          _forceRemove(body.firstChild);
+        }
+        /* Get node iterator */
+        const nodeIterator = _createNodeIterator(IN_PLACE ? dirty : body);
+        /* Now start iterating over the created document */
+        while (currentNode = nodeIterator.nextNode()) {
+          /* Sanitize tags and elements */
+          _sanitizeElements(currentNode);
+          /* Check attributes next */
+          _sanitizeAttributes(currentNode);
+          /* Shadow DOM detected, sanitize it */
+          if (currentNode.content instanceof DocumentFragment) {
+            _sanitizeShadowDOM(currentNode.content);
+          }
+        }
+        /* If we sanitized `dirty` in-place, return it. */
+        if (IN_PLACE) {
+          return dirty;
+        }
+        /* Return sanitized string or DOM */
+        if (RETURN_DOM) {
+          if (RETURN_DOM_FRAGMENT) {
+            returnNode = createDocumentFragment.call(body.ownerDocument);
+            while (body.firstChild) {
+              // eslint-disable-next-line unicorn/prefer-dom-node-append
+              returnNode.appendChild(body.firstChild);
+            }
+          } else {
+            returnNode = body;
+          }
+          if (ALLOWED_ATTR.shadowroot || ALLOWED_ATTR.shadowrootmode) {
+            /*
+              AdoptNode() is not used because internal state is not reset
+              (e.g. the past names map of a HTMLFormElement), this is safe
+              in theory but we would rather not risk another attack vector.
+              The state that is cloned by importNode() is explicitly defined
+              by the specs.
+            */
+            returnNode = importNode.call(originalDocument, returnNode, true);
+          }
+          return returnNode;
+        }
+        let serializedHTML = WHOLE_DOCUMENT ? body.outerHTML : body.innerHTML;
+        /* Serialize doctype if allowed */
+        if (WHOLE_DOCUMENT && ALLOWED_TAGS['!doctype'] && body.ownerDocument && body.ownerDocument.doctype && body.ownerDocument.doctype.name && regExpTest(DOCTYPE_NAME, body.ownerDocument.doctype.name)) {
+          serializedHTML = '<!DOCTYPE ' + body.ownerDocument.doctype.name + '>\n' + serializedHTML;
+        }
+        /* Sanitize final string template-safe */
+        if (SAFE_FOR_TEMPLATES) {
+          arrayForEach([MUSTACHE_EXPR, ERB_EXPR, TMPLIT_EXPR], expr => {
+            serializedHTML = stringReplace(serializedHTML, expr, ' ');
+          });
+        }
+        return trustedTypesPolicy && RETURN_TRUSTED_TYPE ? trustedTypesPolicy.createHTML(serializedHTML) : serializedHTML;
+      };
+      DOMPurify.setConfig = function () {
+        let cfg = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : {};
+        _parseConfig(cfg);
+        SET_CONFIG = true;
+      };
+      DOMPurify.clearConfig = function () {
+        CONFIG = null;
+        SET_CONFIG = false;
+      };
+      DOMPurify.isValidAttribute = function (tag, attr, value) {
+        /* Initialize shared config vars if necessary. */
+        if (!CONFIG) {
+          _parseConfig({});
+        }
+        const lcTag = transformCaseFunc(tag);
+        const lcName = transformCaseFunc(attr);
+        return _isValidAttribute(lcTag, lcName, value);
+      };
+      DOMPurify.addHook = function (entryPoint, hookFunction) {
+        if (typeof hookFunction !== 'function') {
+          return;
+        }
+        arrayPush(hooks[entryPoint], hookFunction);
+      };
+      DOMPurify.removeHook = function (entryPoint, hookFunction) {
+        if (hookFunction !== undefined) {
+          const index = arrayLastIndexOf(hooks[entryPoint], hookFunction);
+          return index === -1 ? undefined : arraySplice(hooks[entryPoint], index, 1)[0];
+        }
+        return arrayPop(hooks[entryPoint]);
+      };
+      DOMPurify.removeHooks = function (entryPoint) {
+        hooks[entryPoint] = [];
+      };
+      DOMPurify.removeAllHooks = function () {
+        hooks = _createHooksMap();
+      };
+      return DOMPurify;
+    }
+    var purify = createDOMPurify();
+
+    /** SHA-1 of the V1 logo file - same name and CDN path so existing CDN
+     *  deployments don't need a new asset uploaded. */
+    const LOGO_FILENAME = "f53db39ba6f9fd4d213c7faabbde2f76534e6e0b.png";
+    /**
+     * Injects the full ODWT translation widget into a host page that doesn't
+     * already have the embedded HTML. Mirrors V1's TranslationUI.updateUi():
+     *   - prepends a 55px spacer above the widget
+     *   - injects the language-bar container with reset CSS
+     *   - injects the info-dialog modal
+     *   - applies per-domain colours
+     *   - injects the disclaimer (DOMPurify-sanitised)
+     *   - inserts the ODWT logo (chrome.runtime.getURL when in extension)
+     *
+     * Idempotent: if the container already has injected content, returns early.
+     */
+    function injectUi(opts) {
+        const container = document.getElementById("onlinetranslation-container");
+        if (!container)
+            return;
+        if (container.dataset.odwtV2Injected === "true")
+            return;
+        container.dataset.odwtV2Injected = "true";
+        // Spacer above the bar so the bar doesn't cover page content.
+        const spacer = document.createElement("div");
+        Object.assign(spacer.style, { width: "100%", height: "55px" });
+        document.body.prepend(spacer);
+        // Reset CSS for the bar - prevents host CSS leaking in.
+        const resetStyle = document.createElement("style");
+        resetStyle.textContent = `.odwt-langbar-reset { all: unset; }`;
+        document.head.appendChild(resetStyle);
+        container.classList.add("odwt-langbar-reset");
+        Object.assign(container.style, {
+            display: "flex",
+            height: "55px",
+            width: "100%",
+            borderBottom: "1px solid black",
+            fontFamily: "Roboto",
+            backgroundColor: "#fff",
+            position: "absolute",
+            left: "0px",
+            top: "0px",
+        });
+        container.innerHTML = WIDGET_HTML;
+        wireInfoDialog();
+        insertLogo(opts.cdnURL);
+        insertDisclaimer(opts.visibility.TranslationServiceDisclaimer);
+        applyDomainStyling(opts.visibility);
+    }
+    const WIDGET_HTML = `
+<style>
+  @import url("https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100..900;1,100..900&display=swap");
+</style>
+<div class="odwt-container" data-notranslate
+  style="all: unset; margin-left: auto; max-height: 100%; display: flex; flex-direction: row;">
+  <div id="onlinetranslation-label"
+    style="all: unset; display: flex; flex-direction: row; align-items: center; padding-right: 10px; color: #005190;">
+    <i style="all: unset; padding-right: 10px;">
+      <svg id="onlinetranslation-label-svg" xmlns="http://www.w3.org/2000/svg"
+        width="17" height="17" viewBox="0 0 15 15" fill="none">
+        <path d="M7.4925 0C3.3525 0 0 3.36 0 7.5C0 11.64 3.3525 15 7.4925 15C11.64 15 15 11.64 15 7.5C15 3.36 11.64 0 7.4925 0ZM12.69 4.5H10.4775C10.2375 3.5625 9.8925 2.6625 9.4425 1.83C10.8225 2.3025 11.97 3.2625 12.69 4.5ZM7.5 1.53C8.1225 2.43 8.61 3.4275 8.9325 4.5H6.0675C6.39 3.4275 6.8775 2.43 7.5 1.53ZM1.695 9C1.575 8.52 1.5 8.0175 1.5 7.5C1.5 6.9825 1.575 6.48 1.695 6H4.23C4.17 6.495 4.125 6.99 4.125 7.5C4.125 8.01 4.17 8.505 4.23 9H1.695ZM2.31 10.5H4.5225C4.7625 11.4375 5.1075 12.3375 5.5575 13.17C4.1775 12.6975 3.03 11.745 2.31 10.5ZM4.5225 4.5H2.31C3.03 3.255 4.1775 2.3025 5.5575 1.83C5.1075 2.6625 4.7625 3.5625 4.5225 4.5ZM7.5 13.47C6.8775 12.57 6.39 11.5725 6.0675 10.5H8.9325C8.61 11.5725 8.1225 12.57 7.5 13.47ZM9.255 9H5.745C5.6775 8.505 5.625 8.01 5.625 7.5C5.625 6.99 5.6775 6.4875 5.745 6H9.255C9.3225 6.4875 9.375 6.99 9.375 7.5C9.375 8.01 9.3225 8.505 9.255 9ZM9.4425 13.17C9.8925 12.3375 10.2375 11.4375 10.4775 10.5H12.69C11.97 11.7375 10.8225 12.6975 9.4425 13.17ZM10.77 9C10.83 8.505 10.875 8.01 10.875 7.5C10.875 6.99 10.83 6.495 10.77 6H13.305C13.425 6.48 13.5 6.9825 13.5 7.5C13.5 8.0175 13.425 8.52 13.305 9H10.77Z"/>
+      </svg>
+    </i>
+    <p style="all: unset; color: inherit">ODWT Language Selector:</p>
+  </div>
+  <div class="onlinetranslation-languages" id="onlinetranslation-dropdown-background"
+    style="all: unset; max-height: 100%; background-color: #0072c6; padding: 10px; display: flex; align-items: center;">
+    <select id="onlinetranslation-dropdown"
+      style="all: unset; min-width: 120px; width: fit-content; color: #fff; padding: 10px; border: none; cursor: pointer; margin-right: 30px; background-color: inherit;">
+      <optgroup label="Original" style="all: unset"><option value="en" style="all: unset" datanotranslate>English</option></optgroup>
+      <optgroup style="all: unset" label="Translated"></optgroup>
+    </select>
+    <i id="infoDialogToggle" style="padding: 15px; cursor: pointer;">
+      <svg id="onlinetranslation-disclaimer-svg" xmlns="http://www.w3.org/2000/svg"
+        width="17" height="17" viewBox="0 0 14 14" fill="#fff">
+        <path d="M9.5475 0H3.9525L0 3.9525V9.5475L3.9525 13.5H9.5475L13.5 9.5475V3.9525L9.5475 0ZM12 8.925L8.925 12H4.575L1.5 8.925V4.575L4.575 1.5H8.925L12 4.575V8.925Z"/>
+        <path d="M6.75 10.5C7.16421 10.5 7.5 10.1642 7.5 9.75C7.5 9.33579 7.16421 9 6.75 9C6.33579 9 6 9.33579 6 9.75C6 10.1642 6.33579 10.5 6.75 10.5Z"/>
+        <path d="M6 3H7.5V8.25H6V3Z"/>
+      </svg>
+    </i>
+  </div>
+</div>
+<div id="infoDialogModal" class="odwt-modal">
+  <div id="infoDialog" class="odwt-modal-content" style="width: fit-content;">
+    <div id="infoHeader" class="odwt-modal-header"></div>
+    <div id="infoBody" class="odwt-modal-body">
+      <div id="translationServiceDisclaimer"></div>
+    </div>
+    <div id="infoFooter" class="odwt-modal-bottom">
+      <button class="odwt-buttonRounded odwt-cancelButton" id="closeInfoModalButton">Close</button>
+    </div>
+  </div>
+  <style>
+    .odwt-modal { display: none; position: fixed; padding-top: 100px; left: 0; top: 0; width: 100vw; height: 100vh; overflow: auto; background-color: rgba(0,0,0,0.4); }
+    .odwt-modal-content { position: relative; background-color: #fefefe; margin: auto; padding: 0; border: 1px solid #888; width: 25vw; box-shadow: 0 4px 8px 0 rgba(0,0,0,0.2), 0 6px 20px 0 rgba(0,0,0,0.19); animation: odwt-animatetop 0.4s; border-radius: 6px; font-family: Roboto; text-align: center !important; }
+    .odwt-disclaimer { text-align: center !important; padding: 0px 12px; }
+    @keyframes odwt-animatetop { from { top: -300px; opacity: 0; } to { top: 0; opacity: 1; } }
+    .odwt-modal-header { border-top-left-radius: 12px; border-top-right-radius: 12px; padding: 2px 0px; color: black; }
+    .odwt-modal-body { padding: 2px 2px 8px 2px; }
+    .odwt-modal-bottom { padding-bottom: 30px; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+    .odwt-buttonRounded { text-align: center; text-decoration: none; display: inline-block; font-size: 16px; margin: 4px 12px; border-radius: 4px; width: 100px; height: 42px; cursor: pointer; }
+    .odwt-continueButton { background-color: #0072c6; color: #fff; border: none; }
+    .odwt-cancelButton { background-color: #fff; color: #0072c6; border: 2px solid #0072c6; }
+  </style>
+</div>
+`;
+    function wireInfoDialog() {
+        const toggle = document.getElementById("infoDialogToggle");
+        const modal = document.getElementById("infoDialogModal");
+        const close = document.getElementById("closeInfoModalButton");
+        if (!toggle || !modal || !close)
+            return;
+        toggle.addEventListener("click", () => {
+            modal.style.display = "block";
+        });
+        close.addEventListener("click", () => {
+            modal.style.display = "none";
+        });
+    }
+    function insertLogo(cdnURL) {
+        const header = document.getElementById("infoHeader");
+        if (!header)
+            return;
+        let imgPath;
+        // Chrome extension path - bundled asset
+        const w = window;
+        if (w.chrome?.runtime?.getURL) {
+            imgPath = w.chrome.runtime.getURL(LOGO_FILENAME);
+        }
+        else {
+            imgPath = (cdnURL ?? "") + LOGO_FILENAME;
+        }
+        const img = document.createElement("img");
+        img.src = imgPath;
+        img.alt = "ODWT Logo";
+        img.width = 223;
+        img.height = 83;
+        header.insertBefore(img, header.firstChild);
+    }
+    function insertDisclaimer(rawHtml) {
+        if (!rawHtml)
+            return;
+        const target = document.getElementById("translationServiceDisclaimer");
+        if (!target)
+            return;
+        target.innerHTML = purify.sanitize(rawHtml);
+    }
+
+    function isHaMessage(data) {
+        return (typeof data === "object" &&
+            data !== null &&
+            typeof data.type === "string");
+    }
+    /**
+     * Handles incoming postMessage events for marionette / visual review.
+     *
+     * Order-of-operations rules (matches V1):
+     *   - "control" must be processed before "setblock" or "highlightblock"
+     *     can take effect. Messages received before "control" are queued and
+     *     replayed once it lands.
+     *   - "preview" is a separate entry point that doesn't require "control".
+     */
+    class MessageHandler {
+        translator;
+        backlog;
+        controlReady = false;
+        /** True while a "control" message is being processed - prevents duplicate
+         *  fan-out if the parent posts twice rapidly. */
+        controlBusy = false;
+        timer = null;
+        listener;
+        /** Track currently-highlighted elements so we can clear before highlighting
+         *  the next one. Mirrors V1. */
+        highlighted = new Set();
+        constructor(opts) {
+            this.translator = opts.translator;
+            this.backlog = opts.backlog ? [...opts.backlog] : [];
+            this.listener = (event) => {
+                if (isHaMessage(event.data))
+                    this.backlog.push(event.data);
+            };
+            window.addEventListener("message", this.listener);
+            const interval = opts.backlogIntervalMs ?? 2000;
+            this.timer = setInterval(() => {
+                void this.drainBacklog();
+            }, interval);
+            // Kick a drain right away so anything queued at construction lands fast.
+            void this.drainBacklog();
+        }
+        stop() {
+            window.removeEventListener("message", this.listener);
+            if (this.timer != null)
+                clearInterval(this.timer);
+            this.timer = null;
+        }
+        async drainBacklog() {
+            // Snapshot + clear. Anything that arrives during processing accumulates
+            // in this.backlog and will be drained next tick.
+            const queue = this.backlog.splice(0);
+            const requeue = [];
+            for (const msg of queue) {
+                // Per-message try/catch so a thrown handler can't strand the rest of
+                // the queue. Without this, if e.g. a "preview" handler's API call
+                // throws (cross-environment scenarios where the iframe's translation
+                // API is unreachable from the iframe's origin), the for-loop's await
+                // bubbles out and the remaining messages in this snapshot - which
+                // typically include the editor's `setblock` payloads carrying the
+                // actual translations - are silently dropped. Log + continue mirrors
+                // V1's "fire-and-forget .then().catch()" message-handling style
+                // (translation-ui/src/messaging.ts:23-37).
+                try {
+                    const verdict = await this.processMessage(msg);
+                    if (verdict === "requeue")
+                        requeue.push(msg);
+                }
+                catch (e) {
+                    console.warn(`[ODWT V2] message handler "${msg.type}" threw:`, e);
+                }
+            }
+            if (requeue.length > 0)
+                this.backlog.unshift(...requeue);
+        }
+        async processMessage(msg) {
+            switch (msg.type) {
+                case "alert":
+                    // V1 calls window.alert. Keep the same behaviour for compatibility.
+                    // eslint-disable-next-line no-alert
+                    alert(msg.message);
+                    return "done";
+                case "control":
+                    return this.handleControl(msg);
+                case "preview":
+                    return this.handlePreview(msg);
+                case "setblock":
+                    if (!this.controlReady)
+                        return "requeue";
+                    return this.handleSetBlock(msg);
+                case "highlightblock":
+                    return this.handleHighlightBlock(msg);
+            }
+        }
+        async handleControl(msg) {
+            if (this.controlBusy)
+                return "requeue";
+            this.controlBusy = true;
+            try {
+                // Hide the embedded language selector while marionette drives the page.
+                setWidgetVisibility(false);
+                if (msg.direction === "ltr" || msg.direction === "rtl") {
+                    document.documentElement.dir = msg.direction;
+                }
+                // Marionette mode triggers a full translate pass so checksums are
+                // stamped on every chunk - subsequent setblock messages match by them.
+                //
+                // The translate pass can fail in cross-environment setups (page CDN
+                // points to env A, editor is in env B) - the iframe's API may be
+                // unreachable, return a 4xx, or reject the editor's prerelease key.
+                // We still want marionette mode to come up: the editor pushes
+                // translations directly via `setblock`, and checksums are stamped on
+                // the DOM *before* the API call in `translateBatch`, so setblock
+                // matching works even when the translation pass itself errors.
+                //
+                // V1 parity: V1's iframed config has an empty `supportedLanguages`
+                // array (no `setLanguageDropdown` call in the iframed path), so V1's
+                // translateElement bails before the API call without throwing -
+                // marionette comes up cleanly. We get the same outcome by catching
+                // here.
+                try {
+                    await this.translator.control();
+                }
+                catch (e) {
+                    console.warn("[ODWT V2] marionette control() translation pass failed - " +
+                        "setblock messages will still apply directly:", e);
+                }
+                this.controlReady = true;
+                return "done";
+            }
+            finally {
+                this.controlBusy = false;
+            }
+        }
+        async handlePreview(msg) {
+            // Visual review mode: show borders on missing translations, run a
+            // full translation pass with the prerelease key.
+            this.translator.visualReviewMode = true;
+            setWidgetVisibility(false);
+            if (msg.direction === "ltr" || msg.direction === "rtl") {
+                document.documentElement.dir = msg.direction;
+            }
+            // The prerelease key + language override are applied by re-creating the
+            // ctx for the next translateAll. We mutate the translator's options in
+            // place so it stays simple - V1 mutated Configuration the same way.
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            this.translator.opts.prereleaseKey = msg.key;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            this.translator.opts.language = msg.language;
+            await this.translator.translateAll();
+            return "done";
+        }
+        handleSetBlock(msg) {
+            const els = document.querySelectorAll(`[data-translation-checksum="${cssEscape(msg.checksum)}"]`);
+            els.forEach((el) => {
+                try {
+                    el.setAttribute("data-chunk-id", msg.chunkId);
+                    el.innerHTML = msg.innerHTML;
+                }
+                catch {
+                    /* ignore */
+                }
+            });
+            return "done";
+        }
+        handleHighlightBlock(msg) {
+            // Clear previous highlights.
+            for (const el of this.highlighted) {
+                if (el instanceof HTMLElement)
+                    el.style.border = "";
+            }
+            this.highlighted.clear();
+            const els = document.querySelectorAll(`[data-translation-checksum="${cssEscape(msg.checksum)}"]`);
+            els.forEach((el) => {
+                if (el instanceof HTMLElement) {
+                    el.style.border = "5px dashed red";
+                    this.highlighted.add(el);
+                }
+            });
+            return "done";
+        }
+    }
+    /** CSS attribute selector escape - lets us safely interpolate checksums. */
+    function cssEscape(s) {
+        return s.replace(/[\\"]/g, "\\$&");
+    }
+
+    /**
+     * V2 CDN entry point. Drop-in replacement for the V1 translation.js script
+     * tag. Same configuration.conf format (with optional `apiVersions` field),
+     * same iframe / marionette message contract.
+     *
+     * Two execution paths:
+     *   - Top-level page: bootstrap visibility/languages in parallel, populate
+     *     the language selector, optionally inject the widget, start the
+     *     V2 streaming Translator.
+     *   - Iframed page (admin portal review context): collect any messages
+     *     received before bootstrap completes, then hand the queue + the
+     *     translator to MessageHandler.
+     */
+    const iframed = window.location !== window.parent.location;
+    const messageBacklog = [];
+    let backlogCanceller = null;
+    if (iframed) {
+        backlogCanceller = new AbortController();
+        window.addEventListener("message", (event) => {
+            if (isHaMessage(event.data))
+                messageBacklog.push(event.data);
+        }, { signal: backlogCanceller.signal });
+    }
+    void main();
+    async function main() {
+        try {
+            const configUrl = getBrowserDirUrl() + "configuration.conf";
+            const config = await loadConfigFromFileUrl(configUrl);
+            if (iframed) {
+                // Admin-portal review context (translation editor). Marionette mode is
+                // strictly parent-driven: the iframe waits for `setblock` / `preview`
+                // messages to mutate chunk contents and MUST NOT initiate any of its
+                // own translations - not from the cookie, not from URL params,
+                // nothing. The translation editor's source-preview iframe relies on
+                // this: it never receives a setblock and is expected to stay in the
+                // page's original English source language.
+                //
+                // V1 parity note: V1 still wrote the cookie language into
+                // `config.langOverride` for the iframed path, but `translateElement`
+                // bailed when `Language === "en"` and the admin portal passed
+                // `?langCode=en` on the source preview URL, so the cookie never
+                // actually drove a translation. V2 historically lost both safeguards
+                // (URL param ignored, no "en" bail in translateBatch), which let an
+                // admin's `language=de` cookie translate the source preview to
+                // German. Pinning the translator's language to "en" here is the
+                // explicit fix: any real target language is supplied by a `preview`
+                // message, which `MessageHandler` applies via `translator.opts`.
+                const translator = new Translator(document.body, {
+                    apiBaseURL: config.apiBaseURL,
+                    language: "en",
+                    page: cleanPageUrl(window.location.href),
+                    apiVersions: config.apiVersions,
+                });
+                new MessageHandler({ translator, backlog: messageBacklog });
+                backlogCanceller?.abort();
+                return;
+            }
+            // Top-level page: parallel visibility/languages + streaming chunker.
+            // Prefer the `?langCode=` URL param over the cookie, matching V1
+            // (app-cdn/index.ts:65: `langOverride = (langCode || languageCookie) ?? ""`).
+            const language = readLangCodeFromUrl() ?? readLanguageCookie() ?? "en";
+            await bootstrap({
+                config,
+                language,
+                onVisibility: (vis) => {
+                    applyDomainStyling(vis);
+                    if (vis.OverwriteEmbeddedUi) {
+                        injectUi({ cdnURL: config.cdnURL, visibility: vis });
+                    }
+                    setWidgetVisibility(vis.Result === WidgetVisibility.Visible ||
+                        vis.Result === WidgetVisibility.ShowFeedback);
+                },
+                onLanguages: (langs) => {
+                    populateLanguageSelector(langs, language, (newLang) => {
+                        if (newLang === language)
+                            return;
+                        setLanguageCookie(newLang);
+                        location.reload();
+                    });
+                },
+            });
+        }
+        catch (e) {
+            console.error("[ODWT V2 CDN] bootstrap failed:", e);
+        }
+    }
+    function getBrowserDirUrl() {
+        const script = document.currentScript;
+        const src = script?.src ?? "";
+        const idx = src.lastIndexOf("/");
+        return idx >= 0 ? src.slice(0, idx + 1) : "";
+    }
+    function readLanguageCookie() {
+        return document.cookie
+            .split("; ")
+            .find((r) => r.startsWith("language="))
+            ?.split("=")[1];
+    }
+    function readLangCodeFromUrl() {
+        // V1 parity: app-cdn/index.ts:58-65 reads `?langCode=` and prefers it over
+        // the cookie. Some host pages and the admin portal pass an explicit
+        // langCode this way to override cookie-driven language selection.
+        const code = new URLSearchParams(window.location.search).get("langCode");
+        return code != null && code !== "" ? code : undefined;
+    }
+    function setLanguageCookie(value) {
+        document.cookie = `language=${value}; path=/`;
+    }
+
+})();
+//# sourceMappingURL=translation.js.map
