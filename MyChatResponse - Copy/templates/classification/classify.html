@@ -1,0 +1,51 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Product Classification</title>
+    <link rel="stylesheet" href="{% static 'css/style.css' %}">
+</head>
+<body>
+    <div class="container">
+        <form action="" method="post">
+            {% csrf_token %}
+            <div class="header">
+                <h3>Product Description</h3>
+                <div class="options">
+                    {% for radio in form.classification_type %}
+                        <label for="">
+                            {{ radio.tag }}
+                            {{ radio.choice_label }}
+                        </label>
+                    {% endfor %}
+                </div>
+            </div>
+            <!-- Product Description -->
+             {{ form.product_description }}
+             <div class="error">
+                {{ form.product_description.errors }}
+             </div>
+             <!-- Bottom Section -->
+              <div class="bottom">
+                <span id="counter">0/1000</span>
+                <button type="submit">Classify</button>
+              </div>
+              <!-- Error Message -->
+              {% if form.classification_type.errors %}
+                <div class="error">{{ form.classification_type.errors }}</div>
+              {% endif %}
+        </form>
+        <!-- Success Message -->
+         
+         {% if message %}
+            {% for message in messages %}
+                <p class="success">{{ message }}</p>
+            {% endfor %}
+         {% endif %}      
+    </div>
+    <!-- JavaScript -->
+     <script src="{% static 'js/script.js' %}"></script>
+</body>
+</html>
