@@ -8,13 +8,16 @@ API_KEY = os.getenv("GEMINI_API_KEY")
 if not API_KEY:
     raise ValueError("Warning!!! Google Gemini's API Key is Missing")
 
-# Preference order. Override in .env, e.g.
-# GEMINI_MODELS=gemini-3.6-flash,gemini-2.5-flash,gemini-2.5-flash-lite
 DEFAULT_MODELS = (
-    "gemini-3.6-flash,gemini-3.5-flash,gemini-2.5-flash,"
-    "gemini-2.5-flash-lite,gemini-3.8-flash,gemini-3.7-flash"
+    "gemini-3.5-flash-lite,gemini-3.1-flash-lite,"
+    "gemini-2.5-flash"
 )
-MODEL_CHAIN = [m.strip() for m in os.getenv("GEMINI_MODELS", DEFAULT_MODELS).split(",") if m.strip()]
+
+MODEL_CHAIN = [
+    model.strip() 
+    for model in os.getenv("GEMINI_MODELS", DEFAULT_MODELS).split(",")
+    if model.strip()
+    ]
 
 
 def _build(model_name):
@@ -22,7 +25,7 @@ def _build(model_name):
         model=model_name, 
         google_api_key=API_KEY, 
         max_output_tokens=8192, 
-        timeout=60, 
+        timeout=15, 
         max_retries=0)
 
 

@@ -1,99 +1,39 @@
-# from typing import TypedDict
-# from langchain_core.documents import Document
-# from langchain_core.prompts import ChatPromptTemplate
+from functools import lru_cache
 
-# def user_query(retriever, question, preview_length = 500):
-#     """
-#     Retrieve relevant documents from the FAISS vector database
-#     and display their contents and metadata.
+from classification.services.rag_pipeline import get_retriever
 
-#     Args:
-#         retriever: LangChain retriever
-#         question: User's search question
-#         preview_length: Number of characters to display
-#     """
-#     print("query_processing: User Query Processing Started...")
-#     print("User Description:", question)
+# Change this when you rebuild the tariff index.
+# This makes old query results use a different cache key.
+INDEX_VERSION = "tariff-index-v1"
 
-#     # Retrieve relevant chunks
-#     results = retriever.invoke(question)
-#     print("Relevant Documents Retrieved Successfully...")
-#     print(f"{len(results)} chunks started displaying....")
-#     for i, doc in enumerate(results, 1):
-#         print("="*40)
-#         print("Result:", i)
-#         # Display metadata
-#         for key, value in doc.metadata.items():
-#             print(f"{key}: {value}")
-#         print("\nContent:")
-#         print(doc.page_content[:preview_length])
-#     print("=" * 60)
-#     return results
+@lru_cache(maxsize=128)
+def _cached_query(question, index_version):
+    # index_version is intentionally part of the cache key.
+    # It changes when the underlying tariff index changes.
+    retriever = get_retriever()
+    docs = retriever.invoke(question)
 
-# # Defining LangGraph State
-# class ResearchState(TypedDict):
-#   question: str
-#   documents: list[Document]
-#   research_notes: str
-#   summary: str
-#   fact_check: str
-#   final_answer: str
-
-# # Helper function for Evidence: with information coming from the source
-# def create_evidence_block(documents):
-#     blocks = []
-#     for i, doc in enumerate(documents, 1):
-#         source = doc.metadata.get("source", "Unknown")
-#         page = doc.metadata.get("page")
-#         if page is not None:
-#             label = f"S{i}: {source}, page {page + 1}"
-#         else:
-#             label = f"S{i}: {source}"
-#         block = f"""
-#     [{label}]
-#     {doc.page_content}
-#     """
-#         blocks.append(block)
-#     return "\n\n".join(blocks)
-
-
-# # Research Agent
-# research_prompt = ChatPromptTemplate.from_messages(
-#     [
-#         (
-#           "system",
-#           """
-#           You are a professional Research Agent.
-#           Your responsibilities:
-#           1. Analyze the supplied evidence.
-#           2. Extract information directly relevant to the question.
-#           3. Preserve source inferences such as [S1], [S2].
-#           4. Identify missing information.
-#           5. Never invent facts.
-#           6. Never use unsupported information.
-
-#           Produce concise research notes.
-#           """
-#         )
-#     ]
-# )
-# def research_agent(state):
-#   print("🔎 Research Agent working....")
-#   question = state["question"]
-#   docs = retriever.invoke(question)
-#   evidence = create_evidence_block(docs)
-#   chain = research_prompt | llm
-#   response = chain.invoke({"question": question, "evidence": evidence})
-#   return {"documents": docs, "research_notes": response.content}
+    # Store immutable tuples in the cache. Return fresh dictionaries to callers.
+    return tuple(
+        (
+            doc.metadata.get("heading_code"),
+            doc.metadata.get("heading_description"),
+            doc.page_content,
+        )
+        for doc in docs
+    )
 
 def user_query(retriever, question):
-    """Plain retrieval (no LLM) - returns the matching chunks for display/debug."""
-    docs = retriever.invoke(question)
+    """Retrieve matching chunks, reusing recent results for identical queries."""
+    normalized_question = " ".join(question.split())
+
+    rows = _cached_query(normalized_question, INDEX_VERSION)
+
     return [
         {
-            "heading_code": d.metadata.get("heading_code"),
-            "heading_description": d.metadata.get("heading_description"),
-            "content": d.page_content,
+            "heading_code": heading_code,
+            "heading_description": heading_description,
+            "content": content,
         }
-        for d in docs
+        for heading_code, heading_description, content in rows
     ]

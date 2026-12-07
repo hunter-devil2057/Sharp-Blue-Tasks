@@ -9,7 +9,7 @@ class ProductClassificationForm(forms.ModelForm):
         widgets = {
             "product_description": forms.Textarea(
                 attrs = {
-                    "placeholder": "Enter your text here.....", 
+                    "placeholder": "Describe your product here........", 
                     "rows": 5, 
                     "maxlength": 1000
                     },
