@@ -1,0 +1,131 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Product Classification</title>
+    <link rel="stylesheet" href="{% static 'css/style.css' %}">
+    <link rel="stylesheet" href="{% static 'css/bootstrap.min.css' %}">
+</head>
+<body>
+    <div class="container">
+        <form action="" method="post">
+            {% csrf_token %}
+                
+            <div class="header">
+                <h3>Product Description</h3>
+                <div class="options">
+                    {% for radio in form.classification_type %}
+                        <label for="">
+                            {{ radio.tag }}
+                            {{ radio.choice_label }}
+                        </label>
+                    {% endfor %}
+                </div>
+            </div>
+            <!-- Product Description -->
+             {{ form.product_description }}
+             <div class="error">
+                {{ form.product_description.errors }}
+             </div>
+             <!-- Bottom Section -->
+              <div class="bottom">
+                <span id="counter">0/1000</span>
+                <button type="submit">Classify</button>
+              </div>
+              <!-- Error Message -->
+              {% if form.classification_type.errors %}
+                <div class="error">{{ form.classification_type.errors }}</div>
+              {% endif %}
+        </form>
+        <!-- Success Message -->
+         {% if message %}
+            {% for message in messages %}
+                <p class="success">{{ message }}</p>
+            {% endfor %}
+         {% endif %}      
+    </div>
+    
+    {% if final_answer %}
+        <section class="container my-4" aria-labelledby="results-heading">
+            <h2 id="results-heading">Classification Results</h2>
+            {% if final_answer.product_description %}
+                <p>{{ final_answer.product_description }}</p>
+            {% elif final_answer.answer %}
+                <p>{{ final_answer.answer }}</p>
+            {% endif %}
+
+            {% if final_answer.insufficient_information %}
+                <p class="alert alert-warning">
+                    More product details are needed to confirm the classification.
+                </p>
+            {% endif %}
+
+            {% for note in final_answer.classification_notes %}
+                <p>{{ note }}</p>
+            {% endfor %}
+
+            {% for classification in classifications %}
+                <div class="card mb-3">
+                    <div class="d-flex flex-row flex-wrap gap-3 card-header">
+                        <div class="p-4 border border-2 border-dark rounded-4">
+                            <p class="card-text">
+                                <strong>Rank:</strong> {{ classification.rank }}
+                            </p>
+                        </div>
+                        <div class="p-3 border border-2 border-dark rounded-4">
+                            <p class="card-text">
+                                <strong>HS Code:</strong> {{ classification.hs_code }}
+                            </p>
+                        </div>
+                        <div class="p-3 border border-2 border-dark rounded-4">
+                            <p class="card-text">
+                                <strong>Confidence Score: </strong>{{ classification.confidence_score }}% ({{ classification.confidence_level }})
+                            </p>
+                        </div>
+                        <div class="p-3 border border-2 border-dark rounded-4">
+                            <p class="card-text"><strong>Code Level:</strong> {{ classification.code_level }}</p>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <h3 class="card-title">{{ classification.official_description }}</h3>
+                        <p class="card-text">{{ classification.product_description }}</p>
+                        <p class="card-text">{{ classification.classification_reasoning }}</p>
+
+                        {% if classification.duty_rate %}
+                            <p class="card-text">Duty rate: {{ classification.duty_rate }}</p>
+                        {% endif %}
+
+                        {% if classification.distinguishing_factors %}
+                            <h4>Distinguishing factors</h4>
+                            <ul>
+                                {% for factor in classification.distinguishing_factors %}
+                                    <li>{{ factor }}</li>
+                                {% endfor %}
+                            </ul>
+                        {% endif %}
+
+                        {% if classification.assumptions %}
+                            <h4>Assumptions</h4>
+                            <ul>
+                                {% for assumption in classification.assumptions %}
+                                    <li>{{ assumption }}</li>
+                                {% endfor %}
+                            </ul>
+                        {% endif %}
+                    </div>
+                </div>
+            {% empty %}
+                <p>No classification candidates were returned.</p>
+            {% endfor %}
+        </section>
+    {% endif %}
+        
+        
+        
+    <!-- JavaScript -->
+     <script src="{% static 'js/script.js' %}"></script>
+     <script src="{% static 'js/bootstrap.min.js' %}"></script>
+</body>
+</html>

@@ -1,0 +1,169 @@
+C:\Users\Sheewakoti-Manish\Documents\My-Codes\Sharp-Blue-Tasks\MyChatResponse\classification\agents\research_agent.py changed, reloading.
+Watching for file changes with StatReloader
+Performing system checks...
+
+System check identified no issues (0 silenced).
+December 07, 2026 - 15:49:13
+Django version 5.2.19, using settings 'config.settings'
+Starting development server at http://127.0.0.1:8000/
+Quit the server with CTRL-BREAK.
+
+WARNING: This is a development server. Do not use it in a production setting. Use a production WSGI or ASGI server instead.
+For more information on production servers see: https://docs.djangoproject.com/en/5.2/howto/deployment/
+Loading weights: 100%|██████████████████████████████████████████████████████████████████████████| 103/103 [00:00<00:00, 4297.78it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading FAISS index from disk...
+
+######################################################################
+QUESTION: Coffee
+######################################################################
+LLM chain: gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-2.5-flash
+🔎 Research Agent working....
+
+======================================================================
+✅ research_agent finished in 2.0s
+======================================================================
+[documents] 6 chunks retrieved
+[sources]
+   - S1: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0901
+   - S2: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0903
+   - S3: Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101
+   - S4: Tariff JSON - Chapter 22: Beverages, spirits and vinegar - Heading 2202
+   - S5: Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101
+   - S6: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0905
+[research_notes]
+RANK: #1
+
+HS CODE: 0901.11.00
+
+CONFIDENCE: 40%
+
+CLASSIFICATION LEVEL: National tariff code (10-digit) / WCO 6-digit heading 0901
+
+DESCRIPTION:
+COFFEE, WHETHER OR NOT ROASTED OR DECAFFEINATED; COFFEE HUSKS AND SKINS; COFFEE SUBSTITUTES CONTAINING COFFEE IN ANY PROPORTION: - Coffee, not roasted: -- Not decaffeinated
+
+CLASSIFICATION RATIONALE:
+The product is broadly described as "Coffee". Heading 0901 covers coffee whether or not roasted or decaffeinated. Without further details on whether the coffee is roasted, decaffeinated, or in the form of an extract, code 0901.11.00 represents a baseline possibility for non-roasted, non-decaffeinated coffee supported by the evidence.
+
+LEGAL BASIS:
+GRI 1
+
+EVIDENCE:
+[S1]
+
+ASSUMPTIONS:
+Assumed the coffee is unroasted and not decaffeinated due to lack of specific product state descriptions in the prompt.
+
+MISSING INFORMATION:
+Whether the coffee is roasted or unroasted, whether it is decaffeinated, whether it is in the form of extracts, essences, or concentrates, and whether it is a liquid or prepared beverage.
+
+DUTY RATE:
+Free [S1]
+
+📄 Summarizer Agent working....
+
+======================================================================
+✅ summarizer_agent finished in 1.2s
+======================================================================
+[summary]
+Based on the provided research notes, here is the structured synthesis regarding the classification of **Coffee**:
+
+### **Confirmed Information**
+* **Classification Level:** National tariff code (10-digit) / WCO 6-digit heading 0901 [S1].
+* **Rank / HS Code:** #1 | **HS Code:** 0901.11.00 [S1].
+* **Description:** Coffee, whether or not roasted or decaffeinated; coffee husks and skins; coffee substitutes containing coffee in any proportion: - Coffee, not roasted: -- Not decaffeinated [S1].
+* **Legal Basis:** GRI 1 [S1].
+* **Duty Rate:** Free [S1].
+* **Classification Rationale:** Heading 0901 covers coffee in various states. Code 0901.11.00 is established as a baseline possibility for non-roasted, non-decaffeinated coffee based on the available evidence [S1].
+
+---
+
+### **Uncertainty & Assumptions**
+* **Assumptions:** The classification relies on the assumption that the coffee is unroasted and not decaffeinated, as the prompt lacks specific product state descriptions [S1].
+* **Confidence Level:** 40% [S1].
+* **Missing Information:** 
+  * Whether the coffee is roasted or unroasted [S1].
+  * Whether the coffee is decaffeinated [S1].
+  * Whether the product is in the form of extracts, essences, or concentrates [S1].
+  * Whether the product is a liquid or a prepared beverage [S1].
+
+🔍 Fact-Checker Agent working....
+
+======================================================================
+✅ fact_checker_agent finished in 2.1s
+======================================================================
+[fact_check]
+As the Fact-Checker Agent, I have evaluated the proposed summary against the provided evidence. Here is the analysis:
+
+### 1. Supported Claims
+* **Classification Level / Heading:** Heading 0901 covers "COFFEE, WHETHER OR NOT ROASTED OR DECAFFINATED; COFFEE HUSKS AND SKINS; COFFEE SUBSTITUTES CONTAINING COFFEE IN ANY PROPORTION" [S1].
+* **HS Code & Description:** Code `0901.11.00` corresponds to "Coffee, not roasted: -- Not decaffeinated" [S1].
+* **Duty Rate:** The duty rate for Heading 0901 coffee codes (including `0901.11.00`) is "Free" [S1].
+* **Missing Information / Assumptions:** The evidence indeed shows that coffee can be roasted or not roasted [S1], decaffeinated or not [S1], and that extracts, essences, and concentrates fall under a different chapter/heading (Chapter 21, Heading 2101) [S3], while certain beverages fall under Chapter 22 (Heading 2202) [S4]. Therefore, needing to know these details to narrow down the exact classification is a logical reflection of the text.
+
+### 2. Unsupported Claims
+* **"National tariff code (10-digit)" / "Rank / HS Code: #1" / "Legal Basis: GRI 1":** The provided text fragments [S1] contain tariff schedule lines (e.g., `0901.11.00`, stat codes, unit, duty rate), but they **do not** explicitly mention the terms "national tariff code (10-digit)", a ranking of "#1", or the legal basis "GRI 1". (While `0901.11.00` is structurally a 10-digit tariff format, the explicit label and ranking/GRI citation are outside the strict text of the evidence).
+* **"Confidence Level: 40%":** This exact numerical confidence metric does not appear anywhere in the source texts.
+
+### 3. Overstated Claims
+* None identified, other than the unsupported meta-metrics noted above.
+
+### 4. Contradictions
+* None. The descriptions of the tariff codes accurately reflect the text in [S1].
+
+### 5. Missing Information
+* The summary correctly identifies missing information regarding the product's roasting status, decaffeination status, and physical form (extracts vs. whole/ground beans), which aligns with the fact that different codes apply to roasted (`0901.2`) [S1], extracts (`2101.1`) [S3], and beverages (`2202`) [S4].
+
+✍️ Final Writer Agent working....
+
+======================================================================
+✅ final_writer_agent finished in 1.8s
+======================================================================
+[final_answer]
+Based on the available evidence, the most suitable baseline tariff code for coffee—specifically assuming it is unroasted and not decaffeinated—is **0901.11.00** [S1]. 
+
+### Tariff Classification Details
+* **Tariff Code:** 0901.11.00 [S1]
+* **Description:** Coffee, not roasted: -- Not decaffeinated [S1]
+* **Duty Rate:** Free [S1]
+
+### Available Evidence & Missing Information
+The available evidence covers coffee under heading 0901 [S1], but precise classification depends on specific product characteristics which are currently missing:
+* It is not specified whether the coffee is roasted or unroasted [S1].
+* It is not specified whether the coffee is decaffeinated [S1].
+* It is not specified whether the product is in the form of extracts, essences, or concentrates (which would fall under Heading 2101) [S3], or a beverage (which would fall under Heading 2202) [S4]. 
+
+Because of this missing information, the exact code may vary depending on whether the product is roasted (`0901.21.00` / `0901.22.00`) or in another processed form [S1].
+
+### Sources
+* [S1] Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0901
+* [S3] Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101
+* [S4] Tariff JSON - Chapter 22: Beverages, spirits and vinegar - Heading 2202
+
+
+🎉 Workflow completed.
+
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+{'question': 'Coffee', 'documents': [Document(id='73f43ae8-cdfa-43b1-9cee-fb19ed075c17', metadata={'source': 'Tariff JSON', 'section': 'Section II: Vegetable products', 'chapter': 'Chapter 9: Coffee, tea, mate and spices', 'heading_code': '0901', 'heading_description': None, 'header': 'Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0901: None\n'}, page_content='Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0901: None\n0901 | COFFEE, WHETHER OR NOT ROASTED OR DECAFFEINATED; COFFEE HUSKS AND SKINS; COFFEE SUBSTITUTES CONTAINING COFFEE IN ANY PROPORTION:\n0901.1 | - Coffee, not roasted:\n0901.11.00 | -- Not decaffeinated | Stat code: 01 | Unit: kg | Duty rate: Free\n0901.12.00 | -- Decaffeinated | Stat code: 02 | Unit: kg | Duty rate: Free\n0901.2 | - Coffee, roasted:\n0901.21.00 | -- Not decaffeinated | Stat code: 03 | Unit: kg | Duty rate: Free\n0901.22.00 | -- Decaffeinated | Stat code: 04 | Unit: kg | Duty rate: Free\n0901.90.00 | - Other | Stat code: 36 | Unit: kg | Duty rate: Free'), Document(id='14151501-b8cf-45be-accb-f79ac54c550b', metadata={'source': 'Tariff JSON', 'section': 'Section II: Vegetable products', 'chapter': 'Chapter 9: Coffee, tea, mate and spices', 'heading_code': '0903', 'heading_description': None, 'header': 'Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0903: None\n'}, page_content='Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0903: None\n0903.00.00 | MATE | Stat code: 13 | Unit: kg | Duty rate: Free'), Document(id='0fd6b395-f8e7-47e5-9afe-31d52b3446b0', metadata={'source': 'Tariff JSON', 'section': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body', 'chapter': 'Chapter 21: Miscellaneous edible preparations', 'heading_code': '2101', 'heading_description': None, 'header': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 21: Miscellaneous edible preparations\nHeading 2101: None\n'}, page_content='Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 21: Miscellaneous edible preparations\nHeading 2101: None\n2101 | EXTRACTS, ESSENCES AND CONCENTRATES, OF COFFEE, TEA OR MATE AND PREPARATIONS WITH A BASIS OF THESE PRODUCTS OR WITH A BASIS OF COFFEE, TEA OR MATE; ROASTED CHICORY AND OTHER ROASTED COFFEE SUBSTITUTES, AND EXTRACTS, ESSENCES AND CONCENTRATES THEREOF:\n2101.1 | - Extracts, essences and concentrates of coffee, and preparations with a basis of these extracts, essences or concentrates or with a basis of coffee:\n2101.11.00 | -- Extracts, essences and concentrates | Duty rate: Free\n2101.11.00 | In packs not exceeding 30 kg:\n2101.11.00 | .Decaffeinated | Stat code: 36 | Unit: kg\n2101.11.00 | .Other | Stat code: 37 | Unit: kg\n2101.11.00 | In packs exceeding 30 kg | Stat code: 48 | Unit: kg\n2101.12.00 | -- Preparations with a basis of extracts, essences or concentrates or with a basis of coffee | Stat code: 40 | Unit: kg | Duty rate: Free\n2101.20.00 | - Extracts, essences and concentrates, of tea or mate, and preparations with a basis of these extracts, essences or concentrates or with a basis of tea or mate | Stat code: 06 | Unit: kg | Duty rate: Free'), Document(id='3b114f83-bfd7-4192-9d50-4b2c6fa8fef1', metadata={'source': 'Tariff JSON', 'section': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body', 'chapter': 'Chapter 22: Beverages, spirits and vinegar', 'heading_code': '2202', 'heading_description': None, 'header': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 22: Beverages, spirits and vinegar\nHeading 2202: None\n'}, page_content='Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 22: Beverages, spirits and vinegar\nHeading 2202: None\n2202 | WATERS, INCLUDING MINERAL WATERS AND AERATED WATERS, CONTAINING ADDED SUGAR OR OTHER SWEETENING MATTER OR FLAVOURED, AND OTHER NON-ALCOHOLIC BEVERAGES, NOT INCLUDING FRUIT, NUT OR VEGETABLE JUICES OF 2009:\n2202.10 | - Waters, including mineral waters and aerated waters, containing added sugar or other sweetening matter or flavoured:\n2202.10.50 | ---Formulated caffeinated beverages, as defined in Additional Note 12 to this Chapter, containing at least 145 mg/L of caffeine | Stat code: 01 | Unit: L | Duty rate: 5% DCS:4% DCT:5%\n2202.10.90 | --- Other | Stat code: 91 | Unit: L | Duty rate: 5% DCS:4% DCT:5%\n2202.9 | - Other:\n2202.91.00 | -- Non-alcoholic beer | Stat code: 05 | Unit: L | Duty rate: 5% DCS:4% DCT:5%\n2202.99.00 | -- Other | Stat code: 07 | Unit: L | Duty rate: 5% DCS:4% DCT:5%'), Document(id='6310a5d0-770e-4e43-a6ca-6037554eb081', metadata={'source': 'Tariff JSON', 'section': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body', 'chapter': 'Chapter 21: Miscellaneous edible preparations', 'heading_code': '2101', 'heading_description': None, 'header': 'Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 21: Miscellaneous edible preparations\nHeading 2101: None\n'}, page_content='Section IV: Prepared foodstuffs; beverages, spirits and vinegar; tobacco and manufactured tobacco substitutes; products, whether or not containing nicotine, intended for inhalation without combustion; other nicotine containing products intended for the intake of nicotine into the human body\nChapter 21: Miscellaneous edible preparations\nHeading 2101: None\n2101.30.00 | - Roasted chicory and other roasted coffee substitutes, and extracts, essences and concentrates thereof | Stat code: 49 | Unit: kg | Duty rate: Free'), Document(id='967142e9-e4ef-403d-8fd6-0f77e0ae3ce6', metadata={'source': 'Tariff JSON', 'section': 'Section II: Vegetable products', 'chapter': 'Chapter 9: Coffee, tea, mate and spices', 'heading_code': '0905', 'heading_description': None, 'header': 'Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0905: None\n'}, page_content='Section II: Vegetable products\nChapter 9: Coffee, tea, mate and spices\nHeading 0905: None\n0905 | VANILLA:\n0905.10.00 | - Neither crushed nor ground | Stat code: 07 | Unit: kg | Duty rate: Free\n0905.20.00 | - Crushed or ground | Stat code: 08 | Unit: kg | Duty rate: Free')], 'sources': ['S1: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0901', 'S2: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0903', 'S3: Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101', 'S4: Tariff JSON - Chapter 22: Beverages, spirits and vinegar - Heading 2202', 'S5: Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101', 'S6: Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0905'], 'research_notes': 'RANK: #1\n\nHS CODE: 0901.11.00\n\nCONFIDENCE: 40%\n\nCLASSIFICATION LEVEL: National tariff code (10-digit) / WCO 6-digit heading 0901\n\nDESCRIPTION:\nCOFFEE, WHETHER OR NOT ROASTED OR DECAFFEINATED; COFFEE HUSKS AND SKINS; COFFEE SUBSTITUTES CONTAINING COFFEE IN ANY PROPORTION: - Coffee, not roasted: -- Not decaffeinated\n\nCLASSIFICATION RATIONALE:\nThe product is broadly described as "Coffee". Heading 0901 covers coffee whether or not roasted or decaffeinated. Without further details on whether the coffee is roasted, decaffeinated, or in the form of an extract, code 0901.11.00 represents a baseline possibility for non-roasted, non-decaffeinated coffee supported by the evidence.\n\nLEGAL BASIS:\nGRI 1\n\nEVIDENCE:\n[S1]\n\nASSUMPTIONS:\nAssumed the coffee is unroasted and not decaffeinated due to lack of specific product state descriptions in the prompt.\n\nMISSING INFORMATION:\nWhether the coffee is roasted or unroasted, whether it is decaffeinated, whether it is in the form of extracts, essences, or concentrates, and whether it is a liquid or prepared beverage.\n\nDUTY RATE:\nFree [S1]', 'summary': 'Based on the provided research notes, here is the structured synthesis regarding the classification of **Coffee**:\n\n### **Confirmed Information**\n* **Classification Level:** National tariff code (10-digit) / WCO 6-digit heading 0901 [S1].\n* **Rank / HS Code:** #1 | **HS Code:** 0901.11.00 [S1].\n* **Description:** Coffee, whether or not roasted or decaffeinated; coffee husks and skins; coffee substitutes containing coffee in any proportion: - Coffee, not roasted: -- Not decaffeinated [S1].\n* **Legal Basis:** GRI 1 [S1].\n* **Duty Rate:** Free [S1].\n* **Classification Rationale:** Heading 0901 covers coffee in various states. Code 0901.11.00 is established as a baseline possibility for non-roasted, non-decaffeinated coffee based on the available evidence [S1].\n\n---\n\n### **Uncertainty & Assumptions**\n* **Assumptions:** The classification relies on the assumption that the coffee is unroasted and not decaffeinated, as the prompt lacks specific product state descriptions [S1].\n* **Confidence Level:** 40% [S1].\n* **Missing Information:** \n  * Whether the coffee is roasted or unroasted [S1].\n  * Whether the coffee is decaffeinated [S1].\n  * Whether the product is in the form of extracts, essences, or concentrates [S1].\n  * Whether the product is a liquid or a prepared beverage [S1].', 'fact_check': 'As the Fact-Checker Agent, I have evaluated the proposed summary against the provided evidence. Here is the analysis:\n\n### 1. Supported Claims\n* **Classification Level / Heading:** Heading 0901 covers "COFFEE, WHETHER OR NOT ROASTED OR DECAFFINATED; COFFEE HUSKS AND SKINS; COFFEE SUBSTITUTES CONTAINING COFFEE IN ANY PROPORTION" [S1].\n* **HS Code & Description:** Code `0901.11.00` corresponds to "Coffee, not roasted: -- Not decaffeinated" [S1].\n* **Duty Rate:** The duty rate for Heading 0901 coffee codes (including `0901.11.00`) is "Free" [S1].\n* **Missing Information / Assumptions:** The evidence indeed shows that coffee can be roasted or not roasted [S1], decaffeinated or not [S1], and that extracts, essences, and concentrates fall under a different chapter/heading (Chapter 21, Heading 2101) [S3], while certain beverages fall under Chapter 22 (Heading 2202) [S4]. Therefore, needing to know these details to narrow down the exact classification is a logical reflection of the text.\n\n### 2. Unsupported Claims\n* **"National tariff code (10-digit)" / "Rank / HS Code: #1" / "Legal Basis: GRI 1":** The provided text fragments [S1] contain tariff schedule lines (e.g., `0901.11.00`, stat codes, unit, duty rate), but they **do not** explicitly mention the terms "national tariff code (10-digit)", a ranking of "#1", or the legal basis "GRI 1". (While `0901.11.00` is structurally a 10-digit tariff format, the explicit label and ranking/GRI citation are outside the strict text of the evidence).\n* **"Confidence Level: 40%":** This exact numerical confidence metric does not appear anywhere in the source texts.\n\n### 3. Overstated Claims\n* None identified, other than the unsupported meta-metrics noted above.\n\n### 4. Contradictions\n* None. The descriptions of the tariff codes accurately reflect the text in [S1].\n\n### 5. Missing Information\n* The summary correctly identifies missing information regarding the product\'s roasting status, decaffeination status, and physical form (extracts vs. whole/ground beans), which aligns with the fact that different codes apply to roasted (`0901.2`) [S1], extracts (`2101.1`) [S3], and beverages (`2202`) [S4].', 'final_answer': 'Based on the available evidence, the most suitable baseline tariff code for coffee—specifically assuming it is unroasted and not decaffeinated—is **0901.11.00** [S1]. \n\n### Tariff Classification Details\n* **Tariff Code:** 0901.11.00 [S1]\n* **Description:** Coffee, not roasted: -- Not decaffeinated [S1]\n* **Duty Rate:** Free [S1]\n\n### Available Evidence & Missing Information\nThe available evidence covers coffee under heading 0901 [S1], but precise classification depends on specific product characteristics which are currently missing:\n* It is not specified whether the coffee is roasted or unroasted [S1].\n* It is not specified whether the coffee is decaffeinated [S1].\n* It is not specified whether the product is in the form of extracts, essences, or concentrates (which would fall under Heading 2101) [S3], or a beverage (which would fall under Heading 2202) [S4]. \n\nBecause of this missing information, the exact code may vary depending on whether the product is roasted (`0901.21.00` / `0901.22.00`) or in another processed form [S1].\n\n### Sources\n* [S1] Tariff JSON - Chapter 9: Coffee, tea, mate and spices - Heading 0901\n* [S3] Tariff JSON - Chapter 21: Miscellaneous edible preparations - Heading 2101\n* [S4] Tariff JSON - Chapter 22: Beverages, spirits and vinegar - Heading 2202'}
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+[07/Dec/2026 16:19:55] "POST / HTTP/1.1" 200 1339
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
